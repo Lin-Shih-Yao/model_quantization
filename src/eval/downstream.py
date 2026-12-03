@@ -108,6 +108,7 @@ def run_and_save_inference(
                 "prediction": res["response"],
                 "input_tokens": res["input_tokens"],
                 "output_tokens": res["output_tokens"],
+                "max_new_tokens": max_new_tokens,
                 "latency_sec": round(res["latency_sec"], 4),
                 "tokens_per_sec": round(res["tokens_per_sec"], 2),
             }

@@ -125,7 +125,7 @@ drive.mount('/content/drive')
 #### 🧪 Mode E: Downstream Task Evaluation & Raw Output Persistence (`src/eval/downstream.py`)
 > **Instructions for Colab Gemini Assistant**:  
 > Always pass `--output_dir /content/drive/MyDrive/model_quantization/results` so that raw `.jsonl` predictions and `summary.csv` are persisted directly to Google Drive.  
-> - Use `python -m src.eval.ppl` for Perplexity (PPL) and `python -m src.eval.downstream` for downstream generation tasks (`gsm8k`, `humaneval`).  
+> - Use `python -m src.eval.ppl` for Perplexity (PPL) and `python -m src.eval.downstream` for downstream generation tasks (`gsm8k`, `humaneval`, `wikitext`).  
 > - Do **not** write custom inference loops in notebook cells.  
 > - Every generation sample is flushed immediately to `results/raw/{model}__{quant}__{task}.jsonl` and supports automatic resume if Colab disconnects (re-running the same command skips already-completed sample IDs).  
 > - For `w8a8`, pass a `.pt` file from `calibration/` to `--calib_file`. For `fake_w16a8` / `fake_w16a4`, `--calib_file` accepts `.json` or `.pt`.  
@@ -151,8 +151,36 @@ drive.mount('/content/drive')
   --dtype float16 \
   --output_dir /content/drive/MyDrive/model_quantization/results
 
-# 3. CPU-only re-scoring of saved raw/*.jsonl files (no GPU needed)
+# 3. WikiText-2 open-ended continuation (100 samples, 80-token cap for LLM-as-a-Judge)
+!python -m src.eval.downstream \
+  --model_id meta-llama/Llama-3.2-1B-Instruct \
+  --quant_methods none w8a16 \
+  --tasks wikitext \
+  --limit 100 \
+  --max_new_tokens 80 \
+  --dtype float16 \
+  --output_dir /content/drive/MyDrive/model_quantization/results
+
+# 4. WikiText-2 continuation under fake quantization (W16A8 / W16A4)
+!python -m src.eval.downstream \
+  --model_id meta-llama/Llama-3.2-1B-Instruct \
+  --quant_methods fake_w16a8 fake_w16a4 \
+  --calib_file calibration_results/calibration_stats/stats_Node_A_Llama-3.2-1B-Instruct_wikitext2_N128.json \
+  --tasks wikitext \
+  --limit 100 \
+  --max_new_tokens 80 \
+  --dtype float16 \
+  --output_dir /content/drive/MyDrive/model_quantization/results
+
+# 5. CPU-only re-scoring of saved raw/*.jsonl files (no GPU needed)
 !python -m src.eval.downstream --score_only --output_dir /content/drive/MyDrive/model_quantization/results
+
+# 6. Export side-by-side WikiText judge sheet & failure-mode analysis (CPU-only)
+!python scripts/analyze_inference_data.py \
+  --input_dir /content/drive/MyDrive/model_quantization/results/raw \
+  --output_dir /content/drive/MyDrive/model_quantization/results \
+  --judge_task wikitext \
+  --judge_limit 30
 ```
 
 ---

@@ -2,11 +2,12 @@
 Task Registry for Downstream Generation Benchmarks.
 """
 
-from . import gsm8k, humaneval
+from . import gsm8k, humaneval, wikitext
 
 TASK_REGISTRY = {
     "gsm8k": gsm8k,
     "humaneval": humaneval,
+    "wikitext": wikitext,
 }
 
 

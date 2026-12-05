@@ -4,6 +4,7 @@ Hooks linear layers during forward pass to track activation min/max, 99.99% quan
 channel-wise maximums, and calculates INT8/INT4 scales and zero points.
 """
 
+import math
 import torch
 
 
@@ -14,6 +15,8 @@ class LayerObserver:
     """
 
     def __init__(self, name: str, clip_quantile: float = 0.9999):
+        if math.isnan(clip_quantile) or not (0.0 <= clip_quantile <= 1.0):
+            raise ValueError(f"clip_quantile must be in [0.0, 1.0], got {clip_quantile}")
         self.name = name
         self.clip_quantile = clip_quantile
         self.min_val: float = float("inf")
@@ -30,27 +33,44 @@ class LayerObserver:
         x = inputs[0].detach()
         self.update(x)
 
+    def _compute_clip_quantile(self, abs_feat: torch.Tensor, cur_abs_max: float) -> float:
+        """Computes clipping quantile, using exact topk/kthvalue above PyTorch's 2**24 limit."""
+        if self.clip_quantile >= 1.0:
+            return cur_abs_max
+        flat = abs_feat.reshape(-1)
+        if self.clip_quantile <= 0.0:
+            return flat.min().item()
+        if flat.numel() <= 16_000_000:
+            return torch.quantile(flat, self.clip_quantile).item()
+
+        idx = round(self.clip_quantile * (flat.numel() - 1))
+        k_top = flat.numel() - idx
+        k_bot = idx + 1
+        if k_top <= 2048:
+            return torch.topk(flat, k_top, largest=True, sorted=True).values[-1].item()
+        if k_bot <= 2048:
+            return torch.topk(flat, k_bot, largest=False, sorted=True).values[-1].item()
+        try:
+            return torch.kthvalue(flat, k_bot).values.item()
+        except (NotImplementedError, RuntimeError):
+            return torch.kthvalue(flat.cpu(), k_bot).values.item()
+
     def update(self, tensor: torch.Tensor):
         """Updates extrema, clipping quantiles, and channel maximums for the current feature batch."""
         feat = tensor.float()
         self.min_val = min(self.min_val, feat.min().item())
         self.max_val = max(self.max_val, feat.max().item())
 
-        cur_abs_max = feat.abs().max().item()
+        abs_feat = feat.abs()
+        cur_abs_max = abs_feat.max().item()
         self.abs_max = max(self.abs_max, cur_abs_max)
+        self.clip_max = max(self.clip_max, self._compute_clip_quantile(abs_feat, cur_abs_max))
 
-        # 99.99% quantile clipping to isolate extreme deep-layer activation spikes
-        q_val = torch.quantile(feat.abs(), self.clip_quantile).item()
-        self.clip_max = max(self.clip_max, q_val)
-
-        # Track channel maximums along the feature dimension (last dimension)
         ch_dims = list(range(feat.ndim - 1))
-        batch_ch_max = feat.abs().amax(dim=ch_dims).cpu()
-        if self.channel_abs_max is None:
-            self.channel_abs_max = batch_ch_max
-        else:
-            self.channel_abs_max = torch.maximum(self.channel_abs_max, batch_ch_max)
-
+        batch_ch_max = abs_feat.amax(dim=ch_dims).cpu()
+        self.channel_abs_max = (
+            batch_ch_max if self.channel_abs_max is None else torch.maximum(self.channel_abs_max, batch_ch_max)
+        )
         self.sample_count += 1
 
     def compute_sym_scale(self, bits: int = 8) -> float:

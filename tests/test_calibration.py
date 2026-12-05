@@ -68,6 +68,62 @@ def test_layer_observer_basic():
     assert torch.equal(dict_output["scales"]["int8_channel_sym_scale"], ch_sym_s)
 
 
+def test_layer_observer_large_tensor():
+    """Tests exact topk/kthvalue quantile paths above 2**24 elements and quantile validation."""
+    import pytest
+
+    for bad_q in (-0.1, 1.1, float("nan")):
+        with pytest.raises(ValueError):
+            LayerObserver("bad", clip_quantile=bad_q)
+
+    # Non-contiguous bfloat16 tensor > 16M elements hitting topk (k_top <= 2048)
+    obs = LayerObserver("large_topk", clip_quantile=0.9999)
+    base = torch.ones((9216, 2048), dtype=torch.bfloat16)
+    base[1, :] = 100.0  # odd channel index 1: 1/9216 (0.01085% > 0.01%)
+    non_contig = base.t().unsqueeze(0)  # shape (1, 2048, 9216) = 18,874,368 elements
+    assert not non_contig.is_contiguous()
+    obs.update(non_contig)
+    assert obs.clip_max > 90.0
+
+    # Larger k_top > 2048 hitting kthvalue path
+    obs_kth = LayerObserver("large_kth", clip_quantile=0.999)
+    obs_kth.update(non_contig)
+    assert abs(obs_kth.clip_max - 1.0) < 1e-4
+
+    # Small quantile hitting bottom topk (k_bot <= 2048) & boundary 0.0 / 1.0 fast paths
+    obs_bot = LayerObserver("large_bot", clip_quantile=0.00001)
+    obs_bot.update(non_contig)
+    assert abs(obs_bot.clip_max - 1.0) < 1e-4
+
+    obs_zero = LayerObserver("zero_q", clip_quantile=0.0)
+    obs_zero.update(non_contig)
+    assert abs(obs_zero.clip_max - 1.0) < 1e-4
+
+    obs_one = LayerObserver("one_q", clip_quantile=1.0)
+    obs_one.update(non_contig)
+    assert obs_one.clip_max > 90.0
+
+
+def test_load_calib_layers_json_and_pt():
+    """Tests load_calib_layers supporting both .json (flat stats) and .pt artifacts."""
+    import json
+    import tempfile
+    from src.quantization.utils import load_calib_layers
+
+    sample_layers = {"q_proj": {"scales": {"int8_sym_scale": 0.05}, "clip_max_9999": 6.35}}
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        json_path = os.path.join(tmp_dir, "calib.json")
+        with open(json_path, "w", encoding="utf-8") as f:
+            json.dump(sample_layers, f)
+        loaded_json = load_calib_layers(json_path)
+        assert loaded_json["q_proj"]["scales"]["int8_sym_scale"] == 0.05
+
+        pt_path = os.path.join(tmp_dir, "calib.pt")
+        torch.save({"model_id": "test", "layers": sample_layers}, pt_path)
+        loaded_pt = load_calib_layers(pt_path)
+        assert loaded_pt["q_proj"]["clip_max_9999"] == 6.35
+
+
 def test_hook_lifecycle():
     """Tests forward hook registration, activation interception, and removal."""
     model = DummyDecoderLayer(hidden_dim=32)
@@ -137,6 +193,8 @@ def test_unified_calibration_stats():
 
 if __name__ == "__main__":
     test_layer_observer_basic()
+    test_layer_observer_large_tensor()
+    test_load_calib_layers_json_and_pt()
     test_hook_lifecycle()
     test_calibration_profiler()
     test_unified_calibration_stats()

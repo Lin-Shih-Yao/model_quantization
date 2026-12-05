@@ -4,6 +4,7 @@ Provides common weight quantization math, calibration lookup, and module tree re
 Every function is kept strictly concise (< 20 lines) for readability.
 """
 
+import json
 import os
 import torch
 import torch.nn as nn
@@ -41,11 +42,16 @@ def replace_linear_with_factory(
 
 
 def load_calib_layers(calib_file: str | None = None) -> dict:
-    """Loads layers statistics dictionary from calibration .pt file."""
+    """Loads layers statistics dictionary from calibration .pt or .json file."""
     if calib_file and os.path.exists(calib_file):
-        data = torch.load(calib_file, map_location="cpu")
-        print(f"📖 Successfully loaded calibration artifact: {calib_file} ({len(data.get('layers', {}))} layers)")
-        return data.get("layers", {})
+        if calib_file.endswith(".json"):
+            with open(calib_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        else:
+            data = torch.load(calib_file, map_location="cpu")
+        layers = data.get("layers", data)
+        print(f"📖 Successfully loaded calibration artifact: {calib_file} ({len(layers)} layers)")
+        return layers
     return {}
 
 

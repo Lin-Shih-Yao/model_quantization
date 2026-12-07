@@ -45,8 +45,10 @@ def apply_quantization(model, quant_method: str, calib_file: str | None = None):
         return model
     if method == "w8a16":
         return quantize_model_w8a16(model)
-    if method == "w8a8":
-        return quantize_model_w8a8(model, calib_file=calib_file)
+    if method in ("w8a8", "w8a8_clipped"):
+        if not calib_file or not os.path.exists(calib_file):
+            raise ValueError(f"'{method}' requires a valid --calib_file (.json or .pt).")
+        return quantize_model_w8a8(model, calib_file=calib_file, unclipped=(method == "w8a8"))
     if method in ("fake_w16a8", "fake_w16a4"):
         if not calib_file or not os.path.exists(calib_file):
             raise ValueError(f"'{method}' requires a valid --calib_file (.json or .pt).")

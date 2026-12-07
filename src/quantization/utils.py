@@ -43,23 +43,53 @@ def replace_linear_with_factory(
 
 def load_calib_layers(calib_file: str | None = None) -> dict:
     """Loads layers statistics dictionary from calibration .pt or .json file."""
-    if calib_file and os.path.exists(calib_file):
-        if calib_file.endswith(".json"):
-            with open(calib_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        else:
-            data = torch.load(calib_file, map_location="cpu")
-        layers = data.get("layers", data)
-        print(f"📖 Successfully loaded calibration artifact: {calib_file} ({len(layers)} layers)")
-        return layers
-    return {}
+    if calib_file is None:
+        return {}
+    if not os.path.exists(calib_file):
+        raise FileNotFoundError(f"Calibration file not found: {calib_file}")
+    if calib_file.endswith(".json"):
+        with open(calib_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    else:
+        data = torch.load(calib_file, map_location="cpu")
+    layers = data.get("layers", data)
+    print(f"📖 Successfully loaded calibration artifact: {calib_file} ({len(layers)} layers)")
+    return layers
 
 
-def find_calib_scale_and_clip(calib_layers: dict, module_full_name: str) -> tuple[float, float | None]:
-    """Locates matching activation scale and 99.99% clipping threshold for module from calibration dict."""
+def _extract_layer_info(calib_layers: dict, module_full_name: str) -> dict | None:
+    """Finds calibration entry by exact name first, then substring fallback."""
+    if module_full_name in calib_layers:
+        return calib_layers[module_full_name]
     for key, info in calib_layers.items():
         if key in module_full_name or module_full_name in key:
-            scale = info["scales"].get("int8_sym_scale", 1.0)
-            clip_max = info.get("clip_max_9999", None)
-            return scale, clip_max
-    return 1.0, None
+            return info
+    return None
+
+
+def find_calib_scale_and_clip(
+    calib_layers: dict,
+    module_full_name: str,
+    unclipped: bool = True,
+) -> tuple[float, float | None]:
+    """Locates matching activation scale and optional clipping threshold from calibration dict."""
+    info = _extract_layer_info(calib_layers, module_full_name)
+    if info is None:
+        return 1.0, None
+
+    scales = info.get("scales") or {}
+    if unclipped:
+        abs_max = info.get("abs_max")
+        if abs_max is not None:
+            return max(float(abs_max), 1e-8) / 127.0, None
+        raw_min = info.get("min_val") if info.get("min_val") is not None else info.get("min")
+        raw_max = info.get("max_val") if info.get("max_val") is not None else info.get("max")
+        if raw_min is not None or raw_max is not None:
+            min_v = abs(float(raw_min)) if raw_min is not None else 0.0
+            max_v = abs(float(raw_max)) if raw_max is not None else 0.0
+            return max(min_v, max_v, 1e-8) / 127.0, None
+        return float(scales.get("int8_sym_scale", 1.0)), None
+
+    scale = float(scales.get("int8_sym_scale", 1.0))
+    clip_max = info.get("clip_max_9999", None)
+    return scale, clip_max

@@ -3,13 +3,39 @@ HumanEval Python Code Generation Task (Loading & Sandboxed pass@1 Scoring).
 """
 
 import ast
-import multiprocessing
+import concurrent.futures
+import json
+import os
 import re
-from datasets import load_dataset
+import subprocess
+import sys
+
+
+_RUNNER_SCRIPT = """
+import contextlib, io, json, sys
+payload = json.loads(sys.stdin.read())
+buf = io.StringIO()
+try:
+    ns = {}
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        exec(payload["code"], ns)
+        exec(payload["test_code"], ns)
+        ns["check"](ns[payload["entry_point"]])
+    status = "pass"
+except SyntaxError:
+    status = "syntax_error"
+except AssertionError:
+    status = "assertion_error"
+except Exception:
+    status = "runtime_error"
+sys.stdout.write(status)
+"""
 
 
 def load_samples(limit: int | None = None, seed: int = 42) -> list[dict]:
     """Loads HumanEval test problems."""
+    from datasets import load_dataset
+
     del seed  # HumanEval uses fixed sequential ordering
     try:
         ds = load_dataset("openai/openai_humaneval", split="test")
@@ -42,42 +68,40 @@ def _extract_python_code(prediction: str, raw_prompt: str) -> str:
     return code
 
 
-def _exec_worker(code: str, test_code: str, entry_point: str, queue: multiprocessing.Queue) -> None:
-    """Executes HumanEval unit tests in an isolated child process."""
+def _evaluate_sample(
+    code: str,
+    test_code: str,
+    entry_point: str,
+    timeout_sec: float = 5.0,
+    skip_syntax_check: bool = False,
+) -> str:
+    """Runs syntax check and unit tests in an isolated subprocess with a hard timeout."""
+    if not skip_syntax_check:
+        try:
+            ast.parse(code)
+        except SyntaxError:
+            return "syntax_error"
+
+    payload = json.dumps({"code": code, "test_code": test_code, "entry_point": entry_point})
     try:
-        namespace: dict = {}
-        exec(code, namespace)
-        exec(test_code, namespace)
-        namespace["check"](namespace[entry_point])
-        queue.put("pass")
-    except SyntaxError:
-        queue.put("syntax_error")
-    except AssertionError:
-        queue.put("assertion_error")
-    except Exception:
-        queue.put("runtime_error")
-
-
-def _evaluate_sample(code: str, test_code: str, entry_point: str, timeout_sec: float = 5.0) -> str:
-    """Runs syntax check and unit tests with a hard timeout."""
-    try:
-        ast.parse(code)
-    except SyntaxError:
-        return "syntax_error"
-
-    queue: multiprocessing.Queue = multiprocessing.Queue()
-    proc = multiprocessing.Process(target=_exec_worker, args=(code, test_code, entry_point, queue))
-    proc.start()
-    proc.join(timeout=timeout_sec)
-    if proc.is_alive():
-        proc.terminate()
-        proc.join()
+        res = subprocess.run(
+            [sys.executable, "-c", _RUNNER_SCRIPT],
+            input=payload,
+            text=True,
+            capture_output=True,
+            timeout=timeout_sec,
+        )
+    except subprocess.TimeoutExpired:
         return "timeout"
-    return queue.get() if not queue.empty() else "runtime_error"
+
+    status = res.stdout.strip()
+    if status in {"pass", "syntax_error", "assertion_error", "runtime_error"}:
+        return status
+    return "runtime_error"
 
 
 def analyze_records(records: list[dict]) -> dict:
-    """Categorizes HumanEval predictions into pass and execution failure modes."""
+    """Categorizes HumanEval predictions into pass and execution failure modes in parallel."""
     counts = {
         "pass": 0,
         "assertion_error": 0,
@@ -85,10 +109,22 @@ def analyze_records(records: list[dict]) -> dict:
         "syntax_error": 0,
         "timeout": 0,
     }
+    pending: list[tuple[str, str, str]] = []
     for r in records:
-        code = _extract_python_code(r["prediction"], r.get("raw_prompt") or "")
-        status = _evaluate_sample(code, r["ground_truth"], r["entry_point"])
-        counts[status] = counts.get(status, 0) + 1
+        code = _extract_python_code(r.get("prediction") or "", r.get("raw_prompt") or "")
+        try:
+            ast.parse(code)
+            pending.append((code, r["ground_truth"], r["entry_point"]))
+        except SyntaxError:
+            counts["syntax_error"] += 1
+
+    if pending:
+        max_workers = min(4, os.cpu_count() or 2, len(pending))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = [pool.submit(_evaluate_sample, code, gt, ep, 5.0, True) for code, gt, ep in pending]
+            for fut in concurrent.futures.as_completed(futures):
+                status = fut.result()
+                counts[status] = counts.get(status, 0) + 1
 
     total = max(len(records), 1)
     rates = {k: round(v / total, 4) for k, v in counts.items()}

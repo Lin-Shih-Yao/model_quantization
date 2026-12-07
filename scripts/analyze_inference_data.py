@@ -25,10 +25,12 @@ if PROJECT_ROOT not in sys.path:
 from src.eval.downstream import _repetition_rate
 from src.eval.tasks import get_task_module
 
-QUANT_ORDER = ["none", "w8a16", "fake_w16a8", "fake_w16a4"]
+QUANT_ORDER = ["none", "w8a16", "w8a8", "w8a8_clipped", "fake_w16a8", "fake_w16a4"]
 QUANT_LABELS = {
     "none": "BF16",
     "w8a16": "W8A16",
+    "w8a8": "W8A8",
+    "w8a8_clipped": "W8A8 (Clipped)",
     "fake_w16a8": "W16A8 (Fake)",
     "fake_w16a4": "W16A4 (Fake)",
 }
@@ -37,6 +39,13 @@ QUANT_LABELS = {
 def _quant_sort_key(quant: str) -> tuple[int, str]:
     idx = QUANT_ORDER.index(quant) if quant in QUANT_ORDER else len(QUANT_ORDER)
     return (idx, quant)
+
+
+PRIMARY_METRIC_BY_TASK = {
+    "gsm8k": ("flexible_extract", "correct"),
+    "humaneval": ("pass_at_1", "pass"),
+    "wikitext": ("rouge_l_f1", "avg_rouge_l_f1"),
+}
 
 
 def analyze_jsonl_file(jsonl_path: str, task_name: str, max_tokens_cap: int = 512) -> dict:
@@ -48,8 +57,14 @@ def analyze_jsonl_file(jsonl_path: str, task_name: str, max_tokens_cap: int = 51
         return {"num_samples": 0}
 
     task_mod = get_task_module(task_name)
-    score_info = task_mod.score_records(records)
     analysis = task_mod.analyze_records(records)
+    if task_name in PRIMARY_METRIC_BY_TASK:
+        primary_metric, rate_key = PRIMARY_METRIC_BY_TASK[task_name]
+        primary_value = analysis["rates"].get(rate_key, 0.0)
+    else:
+        score_info = task_mod.score_records(records)
+        primary_metric = score_info["primary_metric"]
+        primary_value = score_info["primary_value"]
 
     n = len(records)
     avg_out = round(sum(r.get("output_tokens", 0) for r in records) / n, 2)
@@ -63,8 +78,8 @@ def analyze_jsonl_file(jsonl_path: str, task_name: str, max_tokens_cap: int = 51
 
     return {
         "num_samples": n,
-        "primary_metric": score_info["primary_metric"],
-        "primary_value": score_info["primary_value"],
+        "primary_metric": primary_metric,
+        "primary_value": primary_value,
         "avg_output_tokens": avg_out,
         "max_token_hit_rate": max_hit,
         "avg_latency_sec": avg_lat,

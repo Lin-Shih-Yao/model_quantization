@@ -53,7 +53,8 @@ model_quantization/
 │   │   ├── profile_matrix.py  # 激活特徵矩陣與離群尖刺診斷分析
 │   │   └── tasks/             # 下游任務評分與失敗病理分類模組
 │   │       ├── gsm8k.py       # GSM8K 數學推理計分與格式遺失/無數字分類
-│   │       └── humaneval.py   # HumanEval 沙盒執行與語法/斷言/執行期錯誤分類
+│   │       ├── humaneval.py   # HumanEval 沙盒執行與語法/斷言/執行期錯誤分類
+│   │       └── wikitext.py    # WikiText-2 開放續寫退化指標與盲測前處理
 │   └── quantization/          # 量化核心演算法模組庫
 │       ├── __init__.py
 │       ├── calibration.py     # 模組 2: 統一離線激活值校準與 Scale 運算 (支援 PT 與 JSON 匯出)
@@ -284,22 +285,47 @@ python -m src.eval.profile_matrix --model_id ./models/Qwen_Qwen3.5-2B --num_toke
 >   python -m src.eval.ppl --model_id meta-llama/Llama-3.2-1B-Instruct --quant_method w8a16
 >   ```
 
-#### 下游實戰任務與失敗病理分析 (GSM8K & HumanEval, Llama 3.2 1B / 3B)
-針對 **GSM8K**（數學推理，抽樣 200 題，`flexible_extract`）與 **HumanEval**（Python 程式生成，全量 164 題，`pass@1`）在生成上限 `max_new_tokens=512` 下的實測對比：
+#### 下游實戰任務與失敗病理分析 (5 款模型、58 份已完成實測總表)
 
-| 模型型號 | 量化配置 | GSM8K 準確率 | HumanEval Pass@1 | 平均生成長度 (GSM8K / HumanEval) | 主要失敗病理特徵 |
+##### 各資料集評估與失敗分類方法
+所有生成任務皆採貪婪解碼（`do_sample=False`），並由各自獨立模組進行確定性計分與互斥失敗病理分類：
+
+| 任務名稱 | 評估規模 | 生成上限 | 主指標 | 評分與失敗病理分類方式 |
+| :--- | :---: | :---: | :---: | :--- |
+| **WikiText-2 PPL** (`src/eval/ppl.py`) | 全量測試集 (~30 萬 tokens) | — | 困惑度 (`PPL`) | 官方標準滑動窗口（`max_length=2048`、`stride=512`、`-100` Context Masking） |
+| **GSM8K** (`src/eval/tasks/gsm8k.py`) | 200 題 (`seed=42`) | 512 tokens | `flexible_extract` (`strict_match`) | 正則擷取最終數值（末尾數字 / `#### <num>`）；互斥分類為 `correct`、`wrong_answer`、`format_lost`、`no_number` |
+| **HumanEval** (`src/eval/tasks/humaneval.py`) | 全量 164 題 | 512 tokens | `Pass@1` | AST 語法預檢 ＋ 獨立 `subprocess.run` 沙盒執行單元測試（`5.0s` timeout）；互斥分類為 `pass`、`assertion_error`、`runtime_error`、`syntax_error`、`timeout` |
+| **WikiText-2 續寫** (`src/eval/tasks/wikitext.py`) | 100 段文章 (`seed=42`) | 80 tokens | `ROUGE-L F1` / `Coherent` | 切出 64 字前綴續寫並對照 64 字原文；計算 `ROUGE-L`、`Distinct-2`、`RepRate` 及互斥退化分類（`coherent_heuristic`、`repetitive`、`empty_or_short`、`garbage`），可選配盲測 LLM-as-a-Judge |
+
+針對 **GSM8K**（數學推理 200 題，`flexible_extract`）、**HumanEval**（程式生成 164 題，`pass@1`）與 **WikiText-2 續寫**（100 題、`max_new_tokens=80`，`ROUGE-L F1` / `Coherent 比率`）之實測對比：
+
+| 模型型號 | 量化配置 | GSM8K 準確率 | HumanEval Pass@1 | WikiText ROUGE-L (Coherent) | 主要失敗病理與觀察 |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **Llama 3.2 1B** | BF16 (`none`) | 33.50% | 24.39% | 186.3 / 54.2 | 正常基準（`format_lost`: 62.5%, `assertion_error`: 58.5%） |
-| 🏆 **Llama 3.2 1B** | **W8A16** | **38.50%** | **23.78%** | 191.0 / 53.4 | **實戰推理與寫碼能力近乎完整保留** |
-| **Llama 3.2 1B** | W16A8 (Fake) | 0.00% | 0.00% | 505.6 / 503.8 | 嚴重重複鬼打牆（GSM8K `RepRate`: 0.9198，98%+ 撞到 512 長度上限） |
-| **Llama 3.2 1B** | W16A4 (Fake) | 1.50% | 0.00% | 509.5 / 508.9 | 語法與結構崩潰（HumanEval `syntax_error`: 78.66%；`format_lost`: 71.0%） |
-| **Llama 3.2 3B** | BF16 (`none`) | 77.50% | 48.17% | 197.4 / 66.3 | 正常基準（`strict_match`: 61.50%, `assertion_error`: 39.63%） |
-| 🏆 **Llama 3.2 3B** | **W8A16** | **81.00%** | **50.61%** | 198.5 / 64.3 | **數學與程式能力全面保全**（`strict_match`: 62.00%） |
-| **Llama 3.2 3B** | W16A8 (Fake) | 0.00% | 0.00% | 512.0 / 512.0 | 100% 撞上限；GSM8K `no_number`: 92.0%，HumanEval `syntax_error`: 91.46% |
-| **Llama 3.2 3B** | W16A4 (Fake) | 0.00% | 0.00% | 512.0 / 512.0 | 100% 撞上限；GSM8K `format_lost`: 90.5%，HumanEval `syntax_error`: 98.78% |
+| **Llama 3.2 1B** | BF16 (`none`) | 33.50% | 24.39% | 12.21% (`90%`) | 正常基準（`format_lost`: 62.5%） |
+| 🏆 **Llama 3.2 1B** | **W8A16** | **38.50%** | **23.78%** | **12.85% (`89%`)** | **實戰推理與語句流暢度完整保留** |
+| **Llama 3.2 1B** | W16A8 (Fake) | 0.00% | 0.00% | 1.06% (`2%`) | 嚴重重複鬼打牆（GSM8K `RepRate`: 0.9198、WikiText 0.8274） |
+| **Llama 3.2 1B** | W16A4 (Fake) | 1.50% | 0.00% | 0.10% (`26%`) | 語法與結構崩潰（HumanEval `syntax_error`: 78.66%） |
+| **Llama 3.2 3B** | BF16 (`none`) | 77.50% | 48.17% | 17.05% (`100%`) | 正常基準（`strict_match`: 61.50%） |
+| 🏆 **Llama 3.2 3B** | **W8A16** | **81.00%** | **50.61%** | **16.74% (`100%`)** | **數學、寫碼與續寫全面保全** |
+| **Llama 3.2 3B** | W16A8 (Fake) | 0.00% | 0.00% | 5.08% (`12%`) | 100% 撞上限；`no_number`: 92.0% (GSM8K)、`syntax_error`: 91.46% |
+| **Llama 3.2 3B** | W16A4 (Fake) | 0.00% | 0.00% | 1.45% (`71%`) | 100% 撞上限；`format_lost`: 90.5% (GSM8K)、`syntax_error`: 98.78% |
+| **Qwen 3.5 2B** | BF16 (`none`) | 63.50% | 43.29% | 14.63% (`99%`) | 正常基準（`strict_match`: 63.00%） |
+| 🏆 **Qwen 3.5 2B** | **W8A16** | **66.50%** | **40.85%** | **14.58% (`99%`)** | **全任務能力穩健保留** |
+| **Qwen 3.5 2B** | W16A8 (Fake) | **64.50%** | **25.61%** | **14.87% (`96%`)** | 🔥 **抗 A8 能力強**：數學與續寫幾乎無損、寫碼部分下降 |
+| **Qwen 3.5 2B** | W16A4 (Fake) | 0.50% | 0.00% | 4.27% (`53%`) | 徹底崩潰（HumanEval `syntax_error`: 100.0%；WikiText 45% 非 ASCII 亂碼） |
+| **Gemma 2 2B** | BF16 (`none`) | 60.00% | 43.29% | 13.65% (`100%`) | 正常基準 |
+| 🏆 **Gemma 2 2B** | **W8A16** | **61.00%** | **42.07%** | **13.92% (`100%`)** | **數學、寫碼與續寫皆近乎無損** |
+| **Gemma 2 2B** | W16A8 (Fake) | **58.00%** | **37.80%** | — | 🔥 **抗 A8 能力強**（GSM8K 僅 -2.0%、HumanEval -5.49%） |
+| **Gemma 2 2B** | W16A4 (Fake) | 0.00% | 0.00% | — | 徹底崩潰（GSM8K `format_lost`: 94.5%、HumanEval `syntax_error`: 98.78%） |
+| **Qwen 3.5 4B** | BF16 (`none`) | 10.50%* | 50.61% | 9.70% (`100%`) | *GSM8K 100% 觸及 512 上限；寫碼強勁（`50.61%`）且續寫連貫 |
+| **Qwen 3.5 4B** | **W8A16** | **12.50%*** | **52.44%** | **9.70% (`100%`)** | **相對 BF16 完全無損**（*GSM8K 100% 撞上限；HumanEval +1.83%） |
+| **Qwen 3.5 4B** | W16A8 (Fake) | 14.00%* | **39.63%** | **10.36% (`99%`)** | *GSM8K 99% 撞上限；HumanEval `syntax_error`: 51.22%；續寫連貫 |
+| **Qwen 3.5 4B** | W16A4 (Fake) | 1.50% | 0.00% | 4.77% (`97%`) | 崩潰（GSM8K `format_lost`: 96.0%、HumanEval `syntax_error`: 99.39%、ROUGE-L 腰斬） |
 
-* **W8A16 實戰定論**：Weight-Only INT8 在 1B 與 3B 模型上的數學推理與程式生成皆未出現精度衰退，完全驗證其作為端側部署首選的可靠性。
-* **A8 vs A4 不同崩潰路徑**：未經離群平滑的 `W16A8` 與 `W16A4` 皆會在下游生成任務全面失守（98%～100% 撞滿 512 tokens 上限），但 `W16A8` 偏向**重複迴圈退化**（`RepRate` 最高達 `0.9198`），而 `W16A4` 則直接演變為**語法與格式徹底崩壞**（`syntax_error` 高達 `98.78%`）。
+* **W8A16 跨架構定論**：Weight-Only INT8 在所有實測架構的數學、寫碼與開放續寫上皆近乎無損。
+* **A8 出現顯著架構耐受差異**：`Llama 3.2 1B / 3B` 在 `W16A8` 即陷入重複鬼打牆並歸零；反觀 **`Qwen 3.5 2B`（GSM8K `64.50%`）與 `Gemma 2 2B`（GSM8K `58.00%`、HumanEval `37.80%`）在 `W16A8` 下仍維持高度可用性**。
+* **A4 全線崩潰**：所有模型在 `W16A4` 均跌至 `0%～1.5%`（HumanEval 語法錯誤率 `78.66%～100.0%`，Qwen 2B WikiText 更出現 `45%` 亂碼）。
+* **`Llama 3.2 3B` `W16A8` 消融實驗（截斷 vs. 對稱性）**：拿掉 99.99% 分位數截斷後，GSM8K 從 `0.00%`（`sym_clipped`、100% 撞上限）回升至 **`30.00%`**（`sym_unclipped`）與 **`37.00%`**（`asym_unclipped`，嚴格格式 `11.50%`），證實「過度截斷離群值」才是 A8 鬼打牆的主因，且非對稱較對稱高出 `+7.00%`（但仍低於 BF16 `77.50%` 與 `W8A16` `81.00%`）；`W16A4` 則無論是否截斷皆為 `0.00%`。
 
 ![Downstream Accuracy Degradation](results/figures/downstream_accuracy_degradation.png)
 ![Downstream Failure Modes](results/figures/downstream_failure_modes.png)

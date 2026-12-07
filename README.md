@@ -72,23 +72,47 @@ Evaluated on the full official **WikiText-2 Test Set** (Context length: 2048, St
 
 > 💡 **W8A16 Milestone:** Replacing 112 projection matrices with INT8 linear layers produces textbook-grade compression: **0.24% perplexity delta with 50% memory savings**.
 
-### Downstream Task Evaluation & Failure Mode Analysis (Llama 3.2 1B / 3B)
+### Downstream Task Evaluation & Failure Mode Analysis (58 Completed Runs Across 5 Models)
 
-Evaluated on **GSM8K** (200 sampled test problems, `flexible_extract`) and **HumanEval** (all 164 test problems, `pass@1`) under a 512-token generation cap (`max_new_tokens=512`):
+#### Evaluation & Scoring Methodology
+Each dataset uses deterministic greedy decoding (`do_sample=False`) and a dedicated, reproducible scoring & failure-taxonomy module:
 
-| Model | Precision | GSM8K Accuracy | HumanEval Pass@1 | Avg Output Tokens (GSM8K / HumanEval) | Dominant Failure Pathology |
+| Task | Sample Scope | Generation Cap | Primary Metric | Scoring & Failure Taxonomy Method |
+| :--- | :---: | :---: | :---: | :--- |
+| **WikiText-2 PPL** (`src/eval/ppl.py`) | Full Test Set (~300k tokens) | — | Perplexity (`PPL`) | Official strided sliding-window (`max_length=2048`, `stride=512`, `-100` context masking) |
+| **GSM8K** (`src/eval/tasks/gsm8k.py`) | 200 test samples (`seed=42`) | 512 tokens | `flexible_extract` (`strict_match`) | Regex extraction of final answer; partitions outputs into `correct`, `wrong_answer`, `format_lost`, `no_number` |
+| **HumanEval** (`src/eval/tasks/humaneval.py`) | All 164 problems | 512 tokens | `Pass@1` | AST pre-check + isolated `subprocess.run` unit-test sandbox (`5.0s` timeout); partitions into `pass`, `assertion_error`, `runtime_error`, `syntax_error`, `timeout` |
+| **WikiText-2 Continuation** (`src/eval/tasks/wikitext.py`) | 100 test passages (`seed=42`) | 80 tokens | `ROUGE-L F1` / `Coherent` | 64-word prefix → 64-word reference; computes `ROUGE-L`, `Distinct-2`, `RepRate`, and mutually exclusive buckets (`coherent_heuristic`, `repetitive`, `empty_or_short`, `garbage`), plus optional blind LLM-as-a-Judge |
+
+Evaluated on **GSM8K** (200 sampled test problems, `flexible_extract`), **HumanEval** (all 164 test problems, `pass@1`), and **WikiText-2 Continuation** (100 sampled passages, `max_new_tokens=80`, `ROUGE-L F1` / `Coherent Rate`):
+
+| Model | Precision | GSM8K Accuracy | HumanEval Pass@1 | WikiText ROUGE-L (Coherent) | Dominant Failure Pathology / Observation |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **Llama 3.2 1B** | BF16 (`none`) | 33.50% | 24.39% | 186.3 / 54.2 | Healthy baseline (`format_lost`: 62.5%, `assertion_error`: 58.5%) |
-| 🏆 **Llama 3.2 1B** | **W8A16** | **38.50%** | **23.78%** | 191.0 / 53.4 | **Near-lossless reasoning preservation** |
-| **Llama 3.2 1B** | W16A8 (Fake) | 0.00% | 0.00% | 505.6 / 503.8 | Severe token repetition (`RepRate`: 0.9198 on GSM8K; hits 512-token cap 98%+) |
-| **Llama 3.2 1B** | W16A4 (Fake) | 1.50% | 0.00% | 509.5 / 508.9 | Incoherent generation (`syntax_error`: 78.66% on HumanEval; `format_lost`: 71.0%) |
-| **Llama 3.2 3B** | BF16 (`none`) | 77.50% | 48.17% | 197.4 / 66.3 | Healthy baseline (`strict_match`: 61.50%, `assertion_error`: 39.63%) |
-| 🏆 **Llama 3.2 3B** | **W8A16** | **81.00%** | **50.61%** | 198.5 / 64.3 | **Reasoning & coding fully preserved** (`strict_match`: 62.00%) |
-| **Llama 3.2 3B** | W16A8 (Fake) | 0.00% | 0.00% | 512.0 / 512.0 | 100% cap hit; `no_number`: 92.0% (GSM8K), `syntax_error`: 91.46% (HumanEval) |
-| **Llama 3.2 3B** | W16A4 (Fake) | 0.00% | 0.00% | 512.0 / 512.0 | 100% cap hit; `format_lost`: 90.5% (GSM8K), `syntax_error`: 98.78% (HumanEval) |
+| **Llama 3.2 1B** | BF16 (`none`) | 33.50% | 24.39% | 12.21% (`90%`) | Healthy baseline (`format_lost`: 62.5%) |
+| 🏆 **Llama 3.2 1B** | **W8A16** | **38.50%** | **23.78%** | **12.85% (`89%`)** | **Near-lossless reasoning & fluency preservation** |
+| **Llama 3.2 1B** | W16A8 (Fake) | 0.00% | 0.00% | 1.06% (`2%`) | Severe repetition loops (`RepRate`: 0.9198 GSM8K, 0.8274 WikiText) |
+| **Llama 3.2 1B** | W16A4 (Fake) | 1.50% | 0.00% | 0.10% (`26%`) | Syntactic collapse (`syntax_error`: 78.66% HumanEval; `format_lost`: 71.0%) |
+| **Llama 3.2 3B** | BF16 (`none`) | 77.50% | 48.17% | 17.05% (`100%`) | Healthy baseline (`strict_match`: 61.50%) |
+| 🏆 **Llama 3.2 3B** | **W8A16** | **81.00%** | **50.61%** | **16.74% (`100%`)** | **Reasoning, coding & prose fully preserved** |
+| **Llama 3.2 3B** | W16A8 (Fake) | 0.00% | 0.00% | 5.08% (`12%`) | 100% 512-cap hit; `no_number`: 92.0% (GSM8K), `syntax_error`: 91.46% |
+| **Llama 3.2 3B** | W16A4 (Fake) | 0.00% | 0.00% | 1.45% (`71%`) | 100% 512-cap hit; `format_lost`: 90.5% (GSM8K), `syntax_error`: 98.78% |
+| **Qwen 3.5 2B** | BF16 (`none`) | 63.50% | 43.29% | 14.63% (`99%`) | Healthy baseline (`strict_match`: 63.00%) |
+| 🏆 **Qwen 3.5 2B** | **W8A16** | **66.50%** | **40.85%** | **14.58% (`99%`)** | **Task performance preserved** |
+| **Qwen 3.5 2B** | W16A8 (Fake) | **64.50%** | **25.61%** | **14.87% (`96%`)** | **Resists A8 collapse** on math & prose; partial drop on coding |
+| **Qwen 3.5 2B** | W16A4 (Fake) | 0.50% | 0.00% | 4.27% (`53%`) | Total collapse (`syntax_error`: 100.0% HumanEval; 45% non-ASCII garbage WikiText) |
+| **Gemma 2 2B** | BF16 (`none`) | 60.00% | 43.29% | 13.65% (`100%`) | Healthy baseline |
+| 🏆 **Gemma 2 2B** | **W8A16** | **61.00%** | **42.07%** | **13.92% (`100%`)** | **Near-lossless reasoning, coding & prose** |
+| **Gemma 2 2B** | W16A8 (Fake) | **58.00%** | **37.80%** | — | **Resists A8 collapse** (`-2.0%` GSM8K, `-5.49%` HumanEval) |
+| **Gemma 2 2B** | W16A4 (Fake) | 0.00% | 0.00% | — | Total collapse (`format_lost`: 94.5% GSM8K, `syntax_error`: 98.78% HumanEval) |
+| **Qwen 3.5 4B** | BF16 (`none`) | 10.50%* | 50.61% | 9.70% (`100%`) | *100% hit 512-cap (GSM8K); strong coding (`50.61%`) & coherent prose |
+| **Qwen 3.5 4B** | **W8A16** | **12.50%*** | **52.44%** | **9.70% (`100%`)** | **Lossless vs BF16** (*100% hit 512-cap GSM8K; +1.83% HumanEval) |
+| **Qwen 3.5 4B** | W16A8 (Fake) | 14.00%* | **39.63%** | **10.36% (`99%`)** | *99% hit 512-token cap on GSM8K; `syntax_error`: 51.22% (HumanEval); coherent prose |
+| **Qwen 3.5 4B** | W16A4 (Fake) | 1.50% | 0.00% | 4.77% (`97%`) | Collapse (`format_lost`: 96.0% GSM8K, `syntax_error`: 99.39% HumanEval, ROUGE-L halved) |
 
-* **W8A16 Robustness:** Weight-only INT8 preserves both multi-step arithmetic reasoning and Python code synthesis across 1B and 3B models without degradation.
-* **Divergent Activation-Collapse Modes:** While both naive `W16A8` and `W16A4` collapse to ~0% accuracy and hit the 512-token cap (`98.2%–100.0%`), `W16A8` fails primarily via **autoregressive repetition loops** (`RepRate` up to `0.9198`), whereas `W16A4` fails via **syntactic/structural breakdown** (`syntax_error` up to `98.78%`).
+* **W8A16 Robustness:** Weight-only INT8 preserves arithmetic reasoning, Python coding, and open-ended continuation across all tested architectures.
+* **Cross-Architecture Divergence at `W16A8`:** While **Llama 3.2 1B / 3B** collapse to `0.00%` at `W16A8` due to repetition loops (`RepRate` up to `0.9198`), **Qwen 3.5 2B** (`64.50%` GSM8K) and **Gemma 2 2B** (`58.00%` GSM8K, `37.80%` HumanEval) remain largely functional.
+* **Universal Collapse at `W16A4`:** Every model collapses to `0.00%–1.50%` under 4-bit activations (`syntax_error` 78.66%–100.0% on HumanEval; 45% non-ASCII garbage on Qwen 3.5 2B WikiText).
+* **Ablation on `Llama 3.2 3B` (`W16A8` GSM8K, Clipping vs. Symmetry):** Removing 99.99% quantile clipping recovers GSM8K from `0.00%` (`sym_clipped`, 100% 512-cap `no_number`) to **`30.00%`** (`sym_unclipped`) and **`37.00%`** (`asym_unclipped`, `strict_correct: 11.50%`), proving that aggressive outlier clipping—rather than bit-width alone—triggers the A8 repetition collapse, while asymmetric zero-point outperforms symmetric by `+7.00%` (though still below BF16 `77.50%` / `W8A16` `81.00%`). All `W16A4` variants remain at `0.00%`.
 
 ![Downstream Accuracy Degradation](results/figures/downstream_accuracy_degradation.png)
 ![Downstream Failure Modes](results/figures/downstream_failure_modes.png)
@@ -190,7 +214,8 @@ model_quantization/
 │   │   ├── profile_matrix.py  # Activation outlier and spike diagnostics
 │   │   └── tasks/
 │   │       ├── gsm8k.py       # GSM8K scoring & math failure-mode taxonomy
-│   │       └── humaneval.py   # HumanEval sandboxed execution & error taxonomy
+│   │       ├── humaneval.py   # HumanEval sandboxed execution & error taxonomy
+│   │       └── wikitext.py    # WikiText-2 open-ended continuation & degeneration metrics
 │   └── models/
 │       ├── loader.py          # Device-adaptive causal model and tokenizer loader
 │       └── inference.py       # Pure-text inference engine

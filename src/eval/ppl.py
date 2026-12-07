@@ -212,14 +212,14 @@ def parse_args():
         "--quant_method",
         type=str,
         default="none",
-        choices=["none", "w8a16", "w8a8"],
+        choices=["none", "w8a16", "w8a8", "w8a8_clipped"],
         help="Quantization method to apply before evaluation (default: none for unquantized model)",
     )
     parser.add_argument(
         "--calib_file",
         type=str,
         default=None,
-        help="Path to calibration .pt file (used by W8A8 for activation clipping)",
+        help="Path to calibration .pt or .json file (required by w8a8 / w8a8_clipped)",
     )
     return parser.parse_args()
 
@@ -269,10 +269,14 @@ def main():
         from src.quantization import quantize_model_w8a16
         print("\n⚙️ Applying physical W8A16 INT8 linear replacement...")
         model = quantize_model_w8a16(model)
-    elif args.quant_method == "w8a8":
+    elif args.quant_method in ("w8a8", "w8a8_clipped"):
+        if not args.calib_file or not os.path.exists(args.calib_file):
+            raise ValueError(f"'{args.quant_method}' requires a valid --calib_file (.json or .pt).")
         from src.quantization import quantize_model_w8a8
-        print("\n⚙️ Applying physical W8A8 INT8 linear replacement (with calibrated clipping)...")
-        model = quantize_model_w8a8(model, calib_file=args.calib_file)
+        unclipped = args.quant_method == "w8a8"
+        mode_desc = "unclipped main line" if unclipped else "99.99% clipped"
+        print(f"\n⚙️ Applying physical W8A8 INT8 linear replacement ({mode_desc})...")
+        model = quantize_model_w8a8(model, calib_file=args.calib_file, unclipped=unclipped)
 
     # Execute official standard Strided Sliding Window PPL evaluation
     results = evaluate_ppl(

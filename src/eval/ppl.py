@@ -56,6 +56,9 @@ def evaluate_ppl(
             "total_steps": int,
         }
     """
+    if stride <= 0 or stride > max_length:
+        raise ValueError(f"stride must satisfy 0 < stride <= max_length, got stride={stride}, max_length={max_length}")
+
     # 1. Load benchmark dataset (use streaming for large corpora like C4)
     if dataset_name == "allenai/c4" or max_docs is not None:
         stream_ds = load_dataset(dataset_name, dataset_config, split=dataset_split, streaming=True)
@@ -83,6 +86,7 @@ def evaluate_ppl(
 
     nlls = []
     prev_end_loc = 0
+    total_evaluated_tokens = 0
     step_count = 0
     start_time = time.time()
 
@@ -92,28 +96,55 @@ def evaluate_ppl(
 
     progress_bar = tqdm(total=total_steps, desc="Strided Sliding-Window PPL")
 
-    for begin_loc in range(0, seq_len, stride):
-        end_loc = min(begin_loc + max_length, seq_len)
+    bos_id = getattr(tokenizer, "bos_token_id", None)
+    begin_loc = 0
+    while begin_loc < seq_len:
+        needs_bos = (
+            bos_id is not None
+            and encodings.input_ids[0, begin_loc].item() != bos_id
+        )
+        window_cap = max_length - 1 if (needs_bos and stride == max_length and max_length > 1) else max_length
+        end_loc = min(begin_loc + window_cap, seq_len)
         trg_len = end_loc - prev_end_loc  # Newly scored target tokens
 
-        input_ids = encodings.input_ids[:, begin_loc:end_loc].to(device)
-        target_ids = input_ids.clone()
+        raw_window = encodings.input_ids[:, begin_loc:end_loc].to(device)
+        target_ids = raw_window.clone()
 
         # Context label masking: history tokens masked to -100
         target_ids[:, :-trg_len] = -100
 
-        with torch.no_grad():
-            outputs = model(input_ids=input_ids, labels=target_ids)
-            # outputs.loss averages over labels != -100
-            neg_log_likelihood = outputs.loss.item() * trg_len
-            nlls.append(neg_log_likelihood)
+        # Ensure sliding windows retain BOS at position 0 (critical for Gemma models)
+        if needs_bos and raw_window.shape[1] < max_length:
+            bos_col = torch.full((1, 1), bos_id, dtype=raw_window.dtype, device=device)
+            mask_col = torch.full((1, 1), -100, dtype=target_ids.dtype, device=device)
+            input_ids = torch.cat([bos_col, raw_window], dim=1)
+            target_ids = torch.cat([mask_col, target_ids], dim=1)
+        elif needs_bos and raw_window.shape[1] >= max_length and raw_window.shape[1] > trg_len:
+            raw_window = raw_window[:, 1:]
+            target_ids = target_ids[:, 1:]
+            bos_col = torch.full((1, 1), bos_id, dtype=raw_window.dtype, device=device)
+            mask_col = torch.full((1, 1), -100, dtype=target_ids.dtype, device=device)
+            input_ids = torch.cat([bos_col, raw_window], dim=1)
+            target_ids = torch.cat([mask_col, target_ids], dim=1)
+        else:
+            input_ids = raw_window
+
+        valid_tokens = int((target_ids[:, 1:] != -100).sum().item())
+        if valid_tokens > 0:
+            with torch.no_grad():
+                outputs = model(input_ids=input_ids, labels=target_ids)
+                # outputs.loss averages over shifted labels != -100
+                neg_log_likelihood = outputs.loss.item() * valid_tokens
+                nlls.append(neg_log_likelihood)
+                total_evaluated_tokens += valid_tokens
+            del outputs
 
         prev_end_loc = end_loc
         step_count += 1
         progress_bar.update(1)
 
         # Proactive memory reclamation per step
-        del outputs, input_ids, target_ids
+        del input_ids, target_ids, raw_window
         if device == "mps":
             torch.mps.empty_cache()
         elif device == "cuda":
@@ -128,10 +159,10 @@ def evaluate_ppl(
 
         if end_loc == seq_len or (max_steps and step_count >= max_steps):
             break
+        begin_loc = max(0, end_loc - (max_length - stride))
 
     progress_bar.close()
 
-    total_evaluated_tokens = prev_end_loc
     total_nll = sum(nlls)
     ppl = math.exp(total_nll / total_evaluated_tokens) if total_evaluated_tokens > 0 else float("nan")
     elapsed_sec = time.time() - start_time

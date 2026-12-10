@@ -72,7 +72,7 @@ Evaluated on the full official **WikiText-2 Test Set** (Context length: 2048, St
 
 > 💡 **W8A16 Milestone:** Replacing 112 projection matrices with INT8 linear layers produces textbook-grade compression: **0.24% perplexity delta with 50% memory savings**.
 
-### Downstream Task Evaluation & Failure Mode Analysis (58 Completed Runs Across 5 Models)
+### Downstream Task Evaluation & Failure Mode Analysis (73 Completed Runs Across 5 Models)
 
 #### Evaluation & Scoring Methodology
 Each dataset uses deterministic greedy decoding (`do_sample=False`) and a dedicated, reproducible scoring & failure-taxonomy module:
@@ -90,22 +90,27 @@ Evaluated on **GSM8K** (200 sampled test problems, `flexible_extract`), **HumanE
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | **Llama 3.2 1B** | BF16 (`none`) | 33.50% | 24.39% | 12.21% (`90%`) | Healthy baseline (`format_lost`: 62.5%) |
 | 🏆 **Llama 3.2 1B** | **W8A16** | **38.50%** | **23.78%** | **12.85% (`89%`)** | **Near-lossless reasoning & fluency preservation** |
+| **Llama 3.2 1B** | **W8A8 (Unclipped)** | 2.50% | 0.00% | 4.51% (`53%`) | `format_lost`: 73.5% (GSM8K); `syntax_error`: 93.9% (HumanEval); loop stop active |
 | **Llama 3.2 1B** | W16A8 (Fake) | 0.00% | 0.00% | 1.06% (`2%`) | Severe repetition loops (`RepRate`: 0.9198 GSM8K, 0.8274 WikiText) |
 | **Llama 3.2 1B** | W16A4 (Fake) | 1.50% | 0.00% | 0.10% (`26%`) | Syntactic collapse (`syntax_error`: 78.66% HumanEval; `format_lost`: 71.0%) |
 | **Llama 3.2 3B** | BF16 (`none`) | 77.50% | 48.17% | 17.05% (`100%`) | Healthy baseline (`strict_match`: 61.50%) |
 | 🏆 **Llama 3.2 3B** | **W8A16** | **81.00%** | **50.61%** | **16.74% (`100%`)** | **Reasoning, coding & prose fully preserved** |
+| **Llama 3.2 3B** | **W8A8 (Unclipped)** | **26.00%** | **17.68%** | **15.88% (`98%`)** | **Rescued from 0% collapse** (`no_number`: 0%; `format_lost`: 73.0%; coherent prose) |
 | **Llama 3.2 3B** | W16A8 (Fake) | 0.00% | 0.00% | 5.08% (`12%`) | 100% 512-cap hit; `no_number`: 92.0% (GSM8K), `syntax_error`: 91.46% |
 | **Llama 3.2 3B** | W16A4 (Fake) | 0.00% | 0.00% | 1.45% (`71%`) | 100% 512-cap hit; `format_lost`: 90.5% (GSM8K), `syntax_error`: 98.78% |
 | **Qwen 3.5 2B** | BF16 (`none`) | 63.50% | 43.29% | 14.63% (`99%`) | Healthy baseline (`strict_match`: 63.00%) |
 | 🏆 **Qwen 3.5 2B** | **W8A16** | **66.50%** | **40.85%** | **14.58% (`99%`)** | **Task performance preserved** |
+| **Qwen 3.5 2B** | **W8A8 (Unclipped)** | **49.50%** | **25.61%** | **15.07% (`99%`)** | **Functional W8+A8** (`strict_match`: 42.5%; step-size dilation vs clipped `W16A8`) |
 | **Qwen 3.5 2B** | W16A8 (Fake) | **64.50%** | **25.61%** | **14.87% (`96%`)** | **Resists A8 collapse** on math & prose; partial drop on coding |
 | **Qwen 3.5 2B** | W16A4 (Fake) | 0.50% | 0.00% | 4.27% (`53%`) | Total collapse (`syntax_error`: 100.0% HumanEval; 45% non-ASCII garbage WikiText) |
 | **Gemma 2 2B** | BF16 (`none`) | 60.00% | 43.29% | 13.65% (`100%`) | Healthy baseline |
 | 🏆 **Gemma 2 2B** | **W8A16** | **61.00%** | **42.07%** | **13.92% (`100%`)** | **Near-lossless reasoning, coding & prose** |
+| **Gemma 2 2B** | **W8A8 (Unclipped)** | **44.50%** | **26.83%** | **14.02% (`98%`)** | **Functional W8+A8** (0.0% `syntax_error` on HumanEval; coherent prose) |
 | **Gemma 2 2B** | W16A8 (Fake) | **58.00%** | **37.80%** | — | **Resists A8 collapse** (`-2.0%` GSM8K, `-5.49%` HumanEval) |
 | **Gemma 2 2B** | W16A4 (Fake) | 0.00% | 0.00% | — | Total collapse (`format_lost`: 94.5% GSM8K, `syntax_error`: 98.78% HumanEval) |
 | **Qwen 3.5 4B** | BF16 (`none`) | 10.50%* | 50.61% | 9.70% (`100%`) | *100% hit 512-cap (GSM8K); strong coding (`50.61%`) & coherent prose |
 | **Qwen 3.5 4B** | **W8A16** | **12.50%*** | **52.44%** | **9.70% (`100%`)** | **Lossless vs BF16** (*100% hit 512-cap GSM8K; +1.83% HumanEval) |
+| **Qwen 3.5 4B** | **W8A8 (Unclipped)** | 9.00%* | **14.63%** | **12.44% (`100%`)** | *96.5% hit 512-cap (GSM8K); `syntax_error`: 76.22% (HumanEval); coherent prose |
 | **Qwen 3.5 4B** | W16A8 (Fake) | 14.00%* | **39.63%** | **10.36% (`99%`)** | *99% hit 512-token cap on GSM8K; `syntax_error`: 51.22% (HumanEval); coherent prose |
 | **Qwen 3.5 4B** | W16A4 (Fake) | 1.50% | 0.00% | 4.77% (`97%`) | Collapse (`format_lost`: 96.0% GSM8K, `syntax_error`: 99.39% HumanEval, ROUGE-L halved) |
 
@@ -113,6 +118,7 @@ Evaluated on **GSM8K** (200 sampled test problems, `flexible_extract`), **HumanE
 * **Cross-Architecture Divergence at `W16A8`:** While **Llama 3.2 1B / 3B** collapse to `0.00%` at `W16A8` due to repetition loops (`RepRate` up to `0.9198`), **Qwen 3.5 2B** (`64.50%` GSM8K) and **Gemma 2 2B** (`58.00%` GSM8K, `37.80%` HumanEval) remain largely functional.
 * **Universal Collapse at `W16A4`:** Every model collapses to `0.00%–1.50%` under 4-bit activations (`syntax_error` 78.66%–100.0% on HumanEval; 45% non-ASCII garbage on Qwen 3.5 2B WikiText).
 * **Ablation on `Llama 3.2 3B` (`W16A8` GSM8K, Clipping vs. Symmetry):** Removing 99.99% quantile clipping recovers GSM8K from `0.00%` (`sym_clipped`, 100% 512-cap `no_number`) to **`30.00%`** (`sym_unclipped`) and **`37.00%`** (`asym_unclipped`, `strict_correct: 11.50%`), proving that aggressive outlier clipping—rather than bit-width alone—triggers the A8 repetition collapse, while asymmetric zero-point outperforms symmetric by `+7.00%` (though still below BF16 `77.50%` / `W8A16` `81.00%`). All `W16A4` variants remain at `0.00%`.
+* **Deployment-Realistic `W8A8 (Unclipped)` Main Line (15/15 Runs):** Switching `W8A8` to unclipped + `weight_dequant_cache` speeds up decoding by `1.8×–3.0×` vs. `W8A16` and rescues `Llama 3.2 3B` from `0.00%` to `26.00%` GSM8K / `17.68%` HumanEval / `15.88%` (`98%` coherent) WikiText. Conversely, on clipping-tolerant models (`Qwen 3.5 2B`, `Gemma 2 2B`), unclipped `W8A8` drops `~13.5%–15.0%` on GSM8K vs. clipped `W16A8` because unclipped outliers widen the 8-bit step size alongside W8 rounding—demonstrating the exact trade-off SmoothQuant is designed to resolve.
 
 ![Downstream Accuracy Degradation](results/figures/downstream_accuracy_degradation.png)
 ![Downstream Failure Modes](results/figures/downstream_failure_modes.png)

@@ -1,6 +1,6 @@
 # Quantization & Evaluation Pipeline 進度總表
 
-> 更新時間：2026-12-07  
+> 更新時間：2026-12-10  
 > 圖例：**一般顏色** = 已完成；<span style="color:red">紅色字體</span> = 尚未完成 / 待補齊
 
 ---
@@ -13,13 +13,13 @@
 | **2. 跨領域校準矩陣（48 組 `.json`）** | `calibration_results/calibration_stats/` | 36 / 48 份 *(扣除 Gemma 2)* | <span style="color:red">原 Gemma 2 需全數替換為 `gemma-4-E2B-it` 重跑</span> |
 | **3. 下游推論生成（Raw `.jsonl`）** | `results/raw/*.jsonl` | 48 / 60 份 *(扣除 Gemma 2；磁碟實存 58 / 60 份)* | <span style="color:red">Qwen-4B 已補齊 12/12；缺 Gemma 4 (12 份全套重跑)</span> |
 | **4. CPU 統一重評分（`--score_only`）** | `results/summary_rescored.csv` | 16 / 60 筆 | <span style="color:red">尚未重跑（目前僅含 Llama 1B/3B 的 GSM8K/HumanEval）</span> |
-| **5. 失敗模式分析與圖表生成** | `results/downstream_analysis.csv` & `figures/` | 58 / 60 份（階段性更新） | 已依目前 58 份重新產出（含 GSM8K / HumanEval / WikiText 3 張圖表） |
+| **5. 失敗模式分析與圖表生成** | `results/downstream_analysis.csv` & `figures/` | 73 / 75 份（含全部 15 份 `w8a8`） | 已依目前 73 份重新產出（含 GSM8K / HumanEval / WikiText 3 張圖表） |
 | **6. WikiText LLM-as-a-Judge 評分** | 手動觸發 `wikitext-llm-judge` | 0 / 20 份 | <span style="color:red">尚未執行（待 WikiText 20 份全收齊）</span> |
 | **7. 2×2 消融實驗（雙截斷 vs 無截斷 × 對稱 vs 非對稱）** | `results/ablation_results/raw/` | 5 / 8 份 GSM8K *(中斷於 `w16a8_sym_clipped` 後)* | <span style="color:red">已收齊 5 份（`unclipped` 在 A8 顯著回血至 30–37%）；缺 `w16a4_sym_clipped` 與 `asym_clipped` 組</span> |
 | **8. Gemma 4 Bug 修復與全套替換重跑** | `src/models/loader.py` / `ppl.py` / `gemma-4-E2B-it` | 0% | <span style="color:red">待排查 `12707.84` PPL 異常（`float16` 溢位 / `<bos>` / PLE / 多模態）並全面替換 Gemma 2</span> |
-| **9. 新主線：`W8A8 (Unclipped)` 實戰矩陣** | `src/quantization/w8a8.py` / `downstream.py` | 程式已就緒（0 / 15 實測） | <span style="color:red">已預設改為 Unclipped ＋ `w_dequant_cache` ＋ `ExactLoopStoppingCriteria`，待上 Kaggle 跑 5 模型全套</span> |
+| **9. 新主線：`W8A8 (Unclipped)` 實戰矩陣** | `results/raw/*__w8a8__*.jsonl` & `summary_w8a8.csv` | **15 / 15 全滿** | **已完成 5 款模型 × 3 任務實測**（`Llama 3B` GSM8K `26.0%` 救回、`Qwen 2B` `49.5%`、`Gemma 2B` `44.5%`；TPS 提升 1.8–3.0×） |
 | **10. 新增 2 個評測資料集** | `src/eval/tasks/`（例如 `IFEval` + `ECtHR`） | 0 / 2 個 | <span style="color:red">尚未實作與推論</span> |
-| **11. 技術報告同步更新** | `FINAL_REPORT.md` / `FINAL_REPORT_zh.md` | 已含 58 份＋5 消融 | <span style="color:red">待新主線 `W8A8` 與 Gemma 4 完成後更新</span> |
+| **11. 技術報告同步更新** | `FINAL_REPORT.md` / `FINAL_REPORT_zh.md` | 已含 73 份＋5 消融 | <span style="color:red">待 Gemma 4 / LLM-as-a-Judge 完成後補齊最終版</span> |
 
 ---
 

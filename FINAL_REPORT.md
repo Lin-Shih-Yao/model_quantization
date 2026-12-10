@@ -139,29 +139,34 @@ $$\Delta \text{PPL} = \text{PPL}_{\text{W8A16}} - \text{PPL}_{\text{Baseline}} =
 
 ---
 
-### 4.4. Downstream Task Resilience & Failure Mode Taxonomy (58 Completed Runs Across 5 Models)
+### 4.4. Downstream Task Resilience & Failure Mode Taxonomy (73 Completed Runs Across 5 Models)
 Evaluated across **GSM8K** (200 sampled problems, `flexible_extract`), **HumanEval** (all 164 problems, `pass@1`, `max_new_tokens=512`), and **WikiText-2 Continuation** (100 sampled passages, `max_new_tokens=80`, `ROUGE-L F1` / `Coherent Rate`):
 
 | Model | Precision | GSM8K Acc | HumanEval Pass@1 | WikiText ROUGE-L (Coherent) | Avg Output Tokens (G / H / W) | Dominant Failure Pathology / Observation |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
 | **Llama 3.2 1B** | BF16 (`none`) | 33.50% | 24.39% | 12.21% (`90%`) | 186.3 / 54.2 / 46.0 | Healthy baseline (1B `format_lost`: 62.5% GSM8K) |
 | 🏆 **Llama 3.2 1B** | **W8A16** | **38.50%** | **23.78%** | **12.85% (`89%`)** | 191.0 / 53.4 / 48.9 | **Reasoning, coding & prose preserved** |
+| **Llama 3.2 1B** | **W8A8 (Unclipped)** | 2.50% | 0.00% | 4.51% (`53%`) | 192.8 / 188.4 / 44.7 | `format_lost` 73.5% (GSM8K), `syntax_error` 93.9% (HumanEval); loop stop active |
 | **Llama 3.2 1B** | W16A8 (Fake) | 0.00% | 0.00% | 1.06% (`2%`) | 505.6 / 503.8 / 79.1 | **Repetition collapse**: `RepRate` 0.9198 (GSM8K), 0.8274 (WikiText) |
 | **Llama 3.2 1B** | W16A4 (Fake) | 1.50% | 0.00% | 0.10% (`26%`) | 509.5 / 508.9 / 78.0 | **Syntactic breakdown**: `syntax_error` 78.66% (HumanEval), `format_lost` 71.0% |
 | **Llama 3.2 3B** | BF16 (`none`) | 77.50% | 48.17% | 17.05% (`100%`) | 197.4 / 66.3 / 78.2 | Healthy baseline (`strict_match`: 61.50%) |
 | 🏆 **Llama 3.2 3B** | **W8A16** | **81.00%** | **50.61%** | **16.74% (`100%`)** | 198.5 / 64.3 / 78.3 | **Near-lossless task fidelity** (`strict_match`: 62.00%) |
+| **Llama 3.2 3B** | **W8A8 (Unclipped)** | **26.00%** | **17.68%** | **15.88% (`98%`)** | 230.6 / 118.0 / 61.1 | **Rescued from 0% collapse** (`no_number` 0%; `format_lost` 73.0%; coherent prose) |
 | **Llama 3.2 3B** | W16A8 (Fake) | 0.00% | 0.00% | 5.08% (`12%`) | 512.0 / 512.0 / 77.9 | **100% 512-cap hit**: `no_number` 92.0% (GSM8K), `syntax_error` 91.46% |
 | **Llama 3.2 3B** | W16A4 (Fake) | 0.00% | 0.00% | 1.45% (`71%`) | 512.0 / 512.0 / 80.0 | **100% 512-cap hit**: `format_lost` 90.5% (GSM8K), `syntax_error` 98.78% |
 | **Qwen 3.5 2B** | BF16 (`none`) | 63.50% | 43.29% | 14.63% (`99%`) | 384.6 / 126.9 / 70.3 | Healthy baseline (`strict_match`: 63.00%) |
 | 🏆 **Qwen 3.5 2B** | **W8A16** | **66.50%** | **40.85%** | **14.58% (`99%`)** | 386.0 / 118.3 / 71.1 | **Full multi-task preservation** |
+| **Qwen 3.5 2B** | **W8A8 (Unclipped)** | **49.50%** | **25.61%** | **15.07% (`99%`)** | 406.0 / 196.2 / 74.7 | **Functional W8+A8** (`strict_match` 42.5%; step-size dilation vs clipped `W16A8`) |
 | **Qwen 3.5 2B** | W16A8 (Fake) | **64.50%** | **25.61%** | **14.87% (`96%`)** | 398.7 / 138.7 / 76.8 | **Resists A8 collapse** on GSM8K & WikiText; partial HumanEval drop |
 | **Qwen 3.5 2B** | W16A4 (Fake) | 0.50% | 0.00% | 4.27% (`53%`) | 463.7 / 451.9 / 76.1 | **Total collapse**: `syntax_error` 100.0% (HumanEval), 45% non-ASCII garbage (WikiText) |
 | **Gemma 2 2B** | BF16 (`none`) | 60.00% | 43.29% | 13.65% | 185.4 / 141.9 / 63.9 | Healthy baseline (100% coherent WikiText) |
 | 🏆 **Gemma 2 2B** | **W8A16** | **61.00%** | **42.07%** | **13.92%** | 185.4 / 143.0 / 65.5 | **Near-lossless reasoning, coding & prose** |
+| **Gemma 2 2B** | **W8A8 (Unclipped)** | **44.50%** | **26.83%** | **14.02%** | 202.0 / 131.8 / 64.3 | **Functional W8+A8** (0.0% `syntax_error` HumanEval; 98% coherent WikiText) |
 | **Gemma 2 2B** | W16A8 (Fake) | **58.00%** | **37.80%** | — | 190.7 / 133.6 / — | **Resists A8 collapse** (`-2.0%` GSM8K, `-5.49%` HumanEval) |
 | **Gemma 2 2B** | W16A4 (Fake) | 0.00% | 0.00% | — | 506.5 / 511.6 / — | **Total collapse**: `format_lost` 94.5% (GSM8K), `syntax_error` 98.78% (HumanEval) |
 | **Qwen 3.5 4B** | BF16 (`none`) | 10.50%* | 50.61% | 9.70% | 512.0 / 486.9 / 80.0 | *100% hit 512-cap (GSM8K); strong coding (`50.61%`) & coherent prose |
 | **Qwen 3.5 4B** | **W8A16** | **12.50%*** | **52.44%** | **9.70%** | 512.0 / 484.4 / 80.0 | **Lossless vs BF16** (*100% hit 512-cap GSM8K; +1.83% HumanEval) |
+| **Qwen 3.5 4B** | **W8A8 (Unclipped)** | 9.00%* | **14.63%** | **12.44%** | 509.2 / 505.9 / 80.0 | *96.5% hit 512-cap (GSM8K); `syntax_error` 76.22% (HumanEval); 100% coherent prose |
 | **Qwen 3.5 4B** | W16A8 (Fake) | 14.00%* | **39.63%** | **10.36%** | 511.2 / 495.1 / 80.0 | *99% hit 512-cap (GSM8K); `syntax_error` 51.22% (HumanEval); coherent prose |
 | **Qwen 3.5 4B** | W16A4 (Fake) | 1.50% | 0.00% | 4.77% | 402.1 / 391.0 / 77.3 | **Collapse**: `format_lost` 96.0% (GSM8K), `syntax_error` 99.39% (HumanEval), ROUGE-L halved |
 
@@ -169,6 +174,7 @@ Evaluated across **GSM8K** (200 sampled problems, `flexible_extract`), **HumanEv
 * **Cross-Architecture `W16A8` Divergence:** **Llama 3.2 1B / 3B** collapse to `0.00%` at `W16A8` via repetition loops (`RepRate` up to `0.9198`), whereas **Qwen 3.5 2B** (`64.50%` GSM8K, `25.61%` HumanEval) and **Gemma 2 2B** (`58.00%` GSM8K, `37.80%` HumanEval) retain strong 8-bit activation resilience.
 * **Universal `W16A4` Collapse:** All five models collapse to `0.00%–1.50%` under 4-bit activations (`syntax_error` 78.66%–100.0% on HumanEval; 45% non-ASCII garbage on Qwen 3.5 2B WikiText), corroborating the step-size dilation pathology derived in Section 5.
 * **`Llama 3.2 3B` Quantization Ablation (`GSM8K`, 5/8 Runs Completed):** Comparing against BF16 (`77.50%`) and `W8A16` (`81.00%`), disabling 99.99% quantile clipping rescues `W16A8` from `0.00%` (`sym_clipped`: `avg_tok=512.0`, `no_number=99.5%`) to **`30.00%`** (`sym_unclipped`, `avg_tok=241.6`) and **`37.00%`** (`asym_unclipped`, `strict_correct=11.50%`, `avg_tok=215.1`). Aggressive outlier clipping—not A8 bit-width alone—causes the 512-token loop collapse, and asymmetric range utilization beats symmetric by `+7.00%`, though step-size dilation still leaves a `-40.5%` gap vs. BF16. Both `W16A4` unclipped variants (`sym` and `asym`) remain at `0.00%`.
+* **Deployment-Realistic `W8A8 (Unclipped)` Main Line (15/15 Completed):** Using unclipped activations with `weight_dequant_cache` accelerates inference by `1.8×–3.0×` over `W8A16` and rescues `Llama 3.2 3B` from `0.00%` to `26.00%` GSM8K / `17.68%` HumanEval / `15.88%` (`98%` coherent) WikiText. Conversely, on clipping-tolerant models (`Qwen 3.5 2B`, `Gemma 2 2B`), unclipped `W8A8` trails clipped `W16A8` by `~13.5%–15.0%` on GSM8K because unclipped outliers widen the 8-bit step size alongside W8 rounding—quantifying the exact precision gap that SmoothQuant channel migration targets.
 
 ---
 

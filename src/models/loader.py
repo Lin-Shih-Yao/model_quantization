@@ -3,9 +3,11 @@ Unified Model & Tokenizer Loader Module
 Safely loads causal language models without peak VRAM surges and without breaking forward dependencies.
 """
 
+import copy
 import os
 import torch
 from transformers import (
+    AutoConfig,
     AutoTokenizer,
     AutoModelForCausalLM,
     AutoModelForImageTextToText,
@@ -56,6 +58,55 @@ def load_tokenizer(model_id_or_path: str, **kwargs) -> PreTrainedTokenizerBase:
     return tokenizer
 
 
+def _unwrap_gemma4_text_model(model: torch.nn.Module) -> torch.nn.Module:
+    """Extracts pure-text Gemma4ForCausalLM from Gemma4ForConditionalGeneration without duplicating weights."""
+    if model.__class__.__name__ != "Gemma4ForConditionalGeneration":
+        return model
+    # Preserve outer Accelerate multi-device / offload dispatch hooks when present
+    if hasattr(model, "_hf_hook"):
+        return model
+    hf_map = getattr(model, "hf_device_map", None)
+    if isinstance(hf_map, dict) and (
+        len(set(hf_map.values())) > 1 or any(dev in ("cpu", "disk") for dev in hf_map.values())
+    ):
+        return model
+
+    inner = getattr(model, "model", None)
+    language_model = getattr(inner, "language_model", None)
+    if language_model is None or not hasattr(model, "lm_head"):
+        return model
+
+    from transformers import Gemma4ForCausalLM
+
+    text_config = copy.deepcopy(model.config.get_text_config())
+    text_config.tie_word_embeddings = model.lm_head.weight is language_model.embed_tokens.weight
+    if not getattr(text_config, "name_or_path", "") and getattr(model.config, "name_or_path", ""):
+        text_config.name_or_path = model.config.name_or_path
+
+    with torch.device("meta"):
+        causal_model = Gemma4ForCausalLM(text_config)
+    causal_model.model = language_model
+    causal_model.lm_head = model.lm_head
+    if getattr(model, "generation_config", None) is not None:
+        causal_model.generation_config = model.generation_config
+    if isinstance(hf_map, dict) and hf_map:
+        causal_model.hf_device_map = {"": next(iter(hf_map.values()))}
+    causal_model.eval()
+    return causal_model
+
+
+def _is_gemma4_model(resolved_path: str) -> bool:
+    """Detects Gemma 4 checkpoints via AutoConfig model_type with path-name fallback."""
+    try:
+        cfg = AutoConfig.from_pretrained(resolved_path, trust_remote_code=True)
+        if getattr(cfg, "model_type", "") in ("gemma4", "gemma4_text"):
+            return True
+    except Exception:
+        pass
+    lower = resolved_path.lower()
+    return "gemma-4" in lower or "gemma4" in lower
+
+
 def load_causal_model(
     model_id_or_path: str,
     device: str | None = None,
@@ -72,6 +123,9 @@ def load_causal_model(
     resolved_path = resolve_model_path(model_id_or_path)
     actual_device = device or get_optimal_device()
     actual_dtype = dtype or torch_dtype or torch.bfloat16
+    if actual_dtype == torch.float16 and _is_gemma4_model(resolved_path):
+        print("⚠️ Gemma 4 overflows in float16; upgrading dtype to bfloat16.")
+        actual_dtype = torch.bfloat16
 
     # For single GPU CUDA, prefer explicit 'cuda' mapping unless custom device_map specified
     if device_map is None and actual_device == "cuda":
@@ -91,6 +145,8 @@ def load_causal_model(
         model = AutoModelForCausalLM.from_pretrained(resolved_path, **load_kwargs)
     except (ValueError, KeyError, AttributeError):
         model = AutoModelForImageTextToText.from_pretrained(resolved_path, **load_kwargs)
+
+    model = _unwrap_gemma4_text_model(model)
 
     if resolved_device_map is None and actual_device:
         model = model.to(actual_device)

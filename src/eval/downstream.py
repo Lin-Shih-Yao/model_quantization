@@ -38,7 +38,12 @@ def _reclaim_memory(device: str) -> None:
     gc.collect()
 
 
-def apply_quantization(model, quant_method: str, calib_file: str | None = None):
+def apply_quantization(
+    model,
+    quant_method: str,
+    calib_file: str | None = None,
+    cache_dequant_weight: bool = True,
+):
     """Applies the requested quantization method to a loaded model."""
     method = quant_method.lower()
     if method in ("none", "bf16", "fp16"):
@@ -48,7 +53,12 @@ def apply_quantization(model, quant_method: str, calib_file: str | None = None):
     if method in ("w8a8", "w8a8_clipped"):
         if not calib_file or not os.path.exists(calib_file):
             raise ValueError(f"'{method}' requires a valid --calib_file (.json or .pt).")
-        return quantize_model_w8a8(model, calib_file=calib_file, unclipped=(method == "w8a8"))
+        return quantize_model_w8a8(
+            model,
+            calib_file=calib_file,
+            unclipped=(method == "w8a8"),
+            cache_dequant_weight=cache_dequant_weight,
+        )
     if method in ("fake_w16a8", "fake_w16a4"):
         if not calib_file or not os.path.exists(calib_file):
             raise ValueError(f"'{method}' requires a valid --calib_file (.json or .pt).")
@@ -168,6 +178,7 @@ def run_evaluation_suite(
     limit: int | None = 200,
     max_new_tokens: int = 512,
     dtype: str = "bfloat16",
+    no_weight_cache: bool = False,
 ) -> None:
     """Executes downstream generation tasks per (model, quant_method)."""
     device = get_optimal_device()
@@ -183,7 +194,13 @@ def run_evaluation_suite(
         print("=" * 70)
 
         model, tokenizer = load_pure_text_model_and_tokenizer(resolved_path, device, torch_dtype)
-        model = apply_quantization(model, quant_method, calib_file=calib_file)
+        model = apply_quantization(
+            model,
+            quant_method,
+            calib_file=calib_file,
+            cache_dequant_weight=not no_weight_cache,
+        )
+        _reclaim_memory(device)
 
         for task in tasks:
             samples = get_task_module(task).load_samples(limit=limit)
@@ -244,6 +261,7 @@ def main():
     parser.add_argument("--max_new_tokens", type=int, default=512)
     parser.add_argument("--dtype", type=str, default="bfloat16", choices=["float16", "bfloat16"])
     parser.add_argument("--output_dir", type=str, default="results")
+    parser.add_argument("--no_weight_cache", action="store_true", help="Disable W8A8 weight_dequant_cache to save VRAM")
     parser.add_argument("--score_only", action="store_true", help="CPU-only re-scoring of raw/*.jsonl")
     args = parser.parse_args()
 
@@ -259,6 +277,7 @@ def main():
             limit=None if args.limit == 0 else args.limit,
             max_new_tokens=args.max_new_tokens,
             dtype=args.dtype,
+            no_weight_cache=args.no_weight_cache,
         )
 
 

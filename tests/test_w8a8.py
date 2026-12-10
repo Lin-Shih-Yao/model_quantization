@@ -131,6 +131,23 @@ def test_w8a8_fp16_floor_and_state_dict_compat():
     assert torch.equal(q_cached(x_fp16), q_uncached(x_fp16))
 
 
+def test_apply_quantization_no_weight_cache():
+    """Verifies downstream apply_quantization respects cache_dequant_weight=False."""
+    import json
+    import tempfile
+    from src.eval.downstream import apply_quantization
+
+    model = MockLLM(dim=32)
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+        json.dump({"layers": {}}, f)
+        calib_path = f.name
+    try:
+        apply_quantization(model, "w8a8", calib_file=calib_path, cache_dequant_weight=False)
+        assert model.q_proj.weight_dequant_cache is None
+    finally:
+        os.remove(calib_path)
+
+
 if __name__ == "__main__":
     test_w8a8_clipping_and_rounding()
     test_w8a8_selective_replacement()

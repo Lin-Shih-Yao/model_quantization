@@ -252,6 +252,11 @@ def parse_args():
         default=None,
         help="Path to calibration .pt or .json file (required by w8a8 / w8a8_clipped)",
     )
+    parser.add_argument(
+        "--no_weight_cache",
+        action="store_true",
+        help="Disable W8A8 weight_dequant_cache to minimize VRAM usage on 16GB GPUs",
+    )
     return parser.parse_args()
 
 
@@ -307,7 +312,17 @@ def main():
         unclipped = args.quant_method == "w8a8"
         mode_desc = "unclipped main line" if unclipped else "99.99% clipped"
         print(f"\n⚙️ Applying physical W8A8 INT8 linear replacement ({mode_desc})...")
-        model = quantize_model_w8a8(model, calib_file=args.calib_file, unclipped=unclipped)
+        model = quantize_model_w8a8(
+            model,
+            calib_file=args.calib_file,
+            unclipped=unclipped,
+            cache_dequant_weight=not args.no_weight_cache,
+        )
+    if device == "cuda":
+        torch.cuda.empty_cache()
+    elif device == "mps":
+        torch.mps.empty_cache()
+    gc.collect()
 
     # Execute official standard Strided Sliding Window PPL evaluation
     results = evaluate_ppl(

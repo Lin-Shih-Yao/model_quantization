@@ -69,8 +69,11 @@ Evaluated on the full official **WikiText-2 Test Set** (Context length: 2048, St
 | **Llama 3.2 1B** | 1.24 B | BF16 Baseline | **`11.4027`** | — | ~2.5 GB | 179.6 t/s |
 | 🏆 **Llama 3.2 1B** | 1.24 B | **W8A16 PTQ** | **`11.4300`** | **`+0.0273` (`+0.24%`)** | **~1.3 GB (-50%)** | **150.3 t/s** |
 | **Gemma 2 2B** | 2.61 B | BF16 Baseline | **`11.8346`** | — | ~4.5 GB | 188.9 t/s |
+| **Gemma 4 E2B** | ~4.7 B* | BF16 Baseline (`none`) | **`164.0714`** | — | ~9.4 GB | 93.95 t/s |
+| **Gemma 4 E2B** | ~4.7 B* | **W8A16 PTQ** | **`170.9565`** | **`+6.8851` (`+4.20%`)** | **~4.7 GB (-50%)** | **92.57 t/s** |
+| **Gemma 4 E2B** | ~4.7 B* | **W8A8 (Unclipped)** | **`266.8746`** | **`+102.8032` (`+62.66%`)** | **~4.7 GB (`--no_weight_cache`)** | **92.05 t/s** |
 
-> 💡 **W8A16 Milestone:** Replacing 112 projection matrices with INT8 linear layers produces textbook-grade compression: **0.24% perplexity delta with 50% memory savings**.
+> 💡 **W8A16 Milestone:** Replacing 112 projection matrices with INT8 linear layers produces textbook-grade compression: **0.24% perplexity delta with 50% memory savings** on Llama 3.2 1B (and `+4.20%` on Gemma 4 E2B, whereas unclipped W8A8 increases PPL by `+62.66%` on Gemma 4 E2B; *Gemma 4 E2B includes Per-Layer Embeddings / PLE).
 
 ### Downstream Task Evaluation & Failure Mode Analysis (73 Completed Runs Across 5 Models)
 

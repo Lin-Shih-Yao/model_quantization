@@ -9,11 +9,13 @@ strict Context Label Masking (-100), and immediate per-step cache memory cleanup
 import argparse
 import csv
 import gc
+import inspect
 import math
 import os
 import time
 import psutil
 import torch
+import torch.nn.functional as F
 from datasets import load_dataset
 from tqdm import tqdm
 
@@ -25,6 +27,42 @@ from src.models import (
     get_optimal_device,
     resolve_model_path,
 )
+
+def _compute_chunked_nll(
+    shift_logits: torch.Tensor,
+    shift_labels: torch.Tensor,
+    chunk_size: int = 256,
+) -> float:
+    """Computes exact summed NLL in token chunks to avoid multi-GiB fp32 logits allocations."""
+    if chunk_size <= 0:
+        raise ValueError(f"chunk_size must be > 0, got {chunk_size}")
+    if shift_logits.shape[:-1] != shift_labels.shape:
+        raise ValueError(
+            f"Shape mismatch: shift_logits {tuple(shift_logits.shape[:-1])} vs shift_labels {tuple(shift_labels.shape)}"
+        )
+    flat_logits = shift_logits.reshape(-1, shift_logits.size(-1))
+    flat_labels = shift_labels.reshape(-1)
+    total_nll = 0.0
+    for start in range(0, flat_labels.numel(), chunk_size):
+        end = min(start + chunk_size, flat_labels.numel())
+        c_labels = flat_labels[start:end]
+        if not torch.any(c_labels != -100):
+            continue
+        total_nll += float(
+            F.cross_entropy(flat_logits[start:end].float(), c_labels, ignore_index=-100, reduction="sum").item()
+        )
+    return total_nll
+
+
+def _reclaim_memory(device: str) -> None:
+    """Reclaims cyclic Python objects before releasing PyTorch's caching allocator blocks."""
+    gc.collect()
+    dev_str = str(device)
+    if dev_str.startswith("mps"):
+        torch.mps.empty_cache()
+    elif dev_str.startswith("cuda"):
+        torch.cuda.empty_cache()
+
 
 def evaluate_ppl(
     model,
@@ -97,6 +135,15 @@ def evaluate_ppl(
     progress_bar = tqdm(total=total_steps, desc="Strided Sliding-Window PPL")
 
     bos_id = getattr(tokenizer, "bos_token_id", None)
+    try:
+        forward_params = inspect.signature(model.forward).parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in forward_params.values())
+        supports_logits_to_keep = "logits_to_keep" in forward_params
+        supports_use_cache = "use_cache" in forward_params or has_var_kw
+    except (TypeError, ValueError):
+        supports_logits_to_keep = False
+        supports_use_cache = False
+
     begin_loc = 0
     while begin_loc < seq_len:
         needs_bos = (
@@ -132,12 +179,23 @@ def evaluate_ppl(
         valid_tokens = int((target_ids[:, 1:] != -100).sum().item())
         if valid_tokens > 0:
             with torch.no_grad():
-                outputs = model(input_ids=input_ids, labels=target_ids)
-                # outputs.loss averages over shifted labels != -100
-                neg_log_likelihood = outputs.loss.item() * valid_tokens
+                forward_kwargs = {"input_ids": input_ids}
+                if supports_use_cache:
+                    forward_kwargs["use_cache"] = False
+                keep_len = min(input_ids.shape[1], valid_tokens + 1)
+                if supports_logits_to_keep and keep_len < input_ids.shape[1]:
+                    forward_kwargs["logits_to_keep"] = keep_len
+                    outputs = model(**forward_kwargs)
+                    shift_logits = outputs.logits[:, -keep_len:-1, :]
+                    shift_labels = target_ids[:, -(keep_len - 1):]
+                else:
+                    outputs = model(**forward_kwargs)
+                    shift_logits = outputs.logits[:, :-1, :]
+                    shift_labels = target_ids[:, 1:]
+                neg_log_likelihood = _compute_chunked_nll(shift_logits, shift_labels)
                 nlls.append(neg_log_likelihood)
                 total_evaluated_tokens += valid_tokens
-            del outputs
+            del outputs, shift_logits, shift_labels
 
         prev_end_loc = end_loc
         step_count += 1
@@ -145,11 +203,7 @@ def evaluate_ppl(
 
         # Proactive memory reclamation per step
         del input_ids, target_ids, raw_window
-        if device == "mps":
-            torch.mps.empty_cache()
-        elif device == "cuda":
-            torch.cuda.empty_cache()
-        gc.collect()
+        _reclaim_memory(device)
 
         # Safety Circuit Breaker: prevent host OOM panic if RAM usage exceeds 85%
         mem_percent = psutil.virtual_memory().percent
@@ -318,11 +372,7 @@ def main():
             unclipped=unclipped,
             cache_dequant_weight=not args.no_weight_cache,
         )
-    if device == "cuda":
-        torch.cuda.empty_cache()
-    elif device == "mps":
-        torch.mps.empty_cache()
-    gc.collect()
+    _reclaim_memory(device)
 
     # Execute official standard Strided Sliding Window PPL evaluation
     results = evaluate_ppl(

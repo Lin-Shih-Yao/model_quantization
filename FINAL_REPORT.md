@@ -108,6 +108,9 @@ Evaluated on the full official **WikiText-2 Test Set** (~300,000 tokens) on Goog
 | **Qwen 3.5 2B** | 2.21 B | 24 | 2048 | **`10.6631`** | 578 steps (Full) | **126.00 t/s** (2356.1s) | Outperforms prior-gen Qwen 2.5 3B (10.72) |
 | **Llama 3.2 1B** | 1.24 B | 16 | 2048 | **`11.4027`** | 562 steps (Full) | **179.60 t/s** (1608.0s) | Accurately reproduces official report (11.0–12.0) |
 | **Gemma 2 2B** | 2.61 B | 26 | 2048 | **`11.8346`** | 564 steps (Full) | **188.90 t/s** (1531.2s) | Verified text-only architectural convergence |
+| **Gemma 4 E2B** | ~4.7 B (PLE) | 35 | 2048 | **`164.0714`** | 568 steps (Full, T4) | **93.95 t/s** (3111.12s) | Pure-text unwrapped (`bfloat16`) + sliding-window BOS baseline |
+| **Gemma 4 E2B (W8A16)** | ~4.7 B (PLE) | 35 | 2048 | **`170.9565`** | 568 steps (Full, T4) | **92.57 t/s** (3157.29s) | **`+4.20%` delta** across 205 Linear layers |
+| **Gemma 4 E2B (W8A8 Unclipped)** | ~4.7 B (PLE) | 35 | 2048 | **`266.8746`** | 568 steps (Full, T4) | **92.05 t/s** (3175.18s) | **`+62.66%` delta** (`--no_weight_cache` avoids 2.00 GiB fp32 logits OOM) |
 
 ---
 

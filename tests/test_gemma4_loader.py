@@ -2,6 +2,7 @@
 Unit Tests for Gemma 4 Pure-Text Extraction, bfloat16 Guard, and Sliding-Window BOS Preservation
 """
 
+import functools
 import math
 import os
 import sys
@@ -88,6 +89,7 @@ def test_evaluate_ppl_bos_window_and_valid_token_accounting():
 
     orig_forward = model.forward
 
+    @functools.wraps(orig_forward)
     def spy_forward(*args, **kwargs):
         seen_lengths.append(kwargs["input_ids"].shape[1])
         return orig_forward(*args, **kwargs)
@@ -111,3 +113,79 @@ def test_evaluate_ppl_bos_window_and_valid_token_accounting():
 
     with pytest.raises(ValueError):
         evaluate_ppl(model, FakeTokenizer(), device="cpu", max_length=8, stride=16)
+
+
+def test_chunked_nll_matches_huggingface_loss():
+    """Verifies _compute_chunked_nll matches Gemma4ForCausalLM outputs.loss * valid_tokens exactly."""
+    from src.eval.ppl import _compute_chunked_nll
+
+    model = Gemma4ForCausalLM(_tiny_text_cfg()).eval()
+    ids = torch.tensor([[2, 10, 20, 30, 40, 50, 60, 70]], dtype=torch.long)
+    labels = ids.clone()
+    labels[:, :3] = -100
+    valid_tokens = int((labels[:, 1:] != -100).sum().item())
+
+    with torch.no_grad():
+        ref_out = model(input_ids=ids, labels=labels)
+        ref_nll = ref_out.loss.item() * valid_tokens
+
+        full_out = model(input_ids=ids, use_cache=False)
+        chunked_nll = _compute_chunked_nll(full_out.logits[:, :-1, :], labels[:, 1:], chunk_size=2)
+
+    assert math.isclose(chunked_nll, ref_nll, rel_tol=1e-5, abs_tol=1e-5)
+
+    # Edge cases: bfloat16, all -100 labels, invalid chunk_size, shape mismatch
+    bf16_nll = _compute_chunked_nll(full_out.logits[:, :-1, :].bfloat16(), labels[:, 1:], chunk_size=2)
+    assert math.isclose(bf16_nll, ref_nll, rel_tol=2e-2, abs_tol=2e-2)
+
+    all_masked = torch.full_like(labels[:, 1:], -100)
+    assert _compute_chunked_nll(full_out.logits[:, :-1, :], all_masked, chunk_size=2) == 0.0
+
+    with pytest.raises(ValueError):
+        _compute_chunked_nll(full_out.logits[:, :-1, :], labels[:, 1:], chunk_size=0)
+    with pytest.raises(ValueError):
+        _compute_chunked_nll(full_out.logits[:, :-2, :], labels[:, 1:], chunk_size=2)
+
+
+def test_evaluate_ppl_logits_to_keep_and_minimal_forward():
+    """Verifies logits_to_keep path on sliding steps matches full-logits loss and fallback works."""
+    from src.eval.ppl import _compute_chunked_nll
+
+    model = Gemma4ForCausalLM(_tiny_text_cfg()).eval()
+    seen_keep_args: list[int | None] = []
+    orig_forward = model.forward
+
+    @functools.wraps(orig_forward)
+    def spy_forward(*args, **kwargs):
+        seen_keep_args.append(kwargs.get("logits_to_keep"))
+        return orig_forward(*args, **kwargs)
+
+    model.forward = spy_forward
+
+    class FakeTokenizer:
+        bos_token_id = 2
+
+        def __call__(self, text, return_tensors="pt"):
+            ids = torch.tensor([[2] + list(range(10, 22))], dtype=torch.long)  # length 13
+            return SimpleNamespace(input_ids=ids)
+
+    with patch("src.eval.ppl.load_dataset", return_value={"text": ["dummy text"]}):
+        res_keep = evaluate_ppl(model, FakeTokenizer(), device="cpu", max_length=8, stride=4)
+
+    # Step 0 keeps full (logits_to_keep omitted), sliding steps pass logits_to_keep=5
+    assert seen_keep_args[0] is None
+    assert any(k == 5 for k in seen_keep_args[1:])
+
+    # Minimal wrapper without logits_to_keep or use_cache must fall back cleanly and match PPL
+    class MinimalWrapper(nn.Module):
+        def __init__(self, inner):
+            super().__init__()
+            self.inner = inner
+
+        def forward(self, input_ids):
+            return self.inner(input_ids=input_ids, use_cache=False)
+
+    with patch("src.eval.ppl.load_dataset", return_value={"text": ["dummy text"]}):
+        res_fallback = evaluate_ppl(MinimalWrapper(model), FakeTokenizer(), device="cpu", max_length=8, stride=4)
+
+    assert math.isclose(res_keep["ppl"], res_fallback["ppl"], rel_tol=1e-5, abs_tol=1e-5)

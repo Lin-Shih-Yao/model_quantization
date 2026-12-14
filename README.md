@@ -128,6 +128,20 @@ Evaluated on **GSM8K** (200 sampled test problems, `flexible_extract`), **HumanE
 
 ---
 
+## 🔬 Experimental Findings & Troubleshooting Notes
+
+Controlled-variable experiments on Kaggle Tesla T4 (`14.56 GiB`) resolved the root causes behind earlier Gemma 4 WikiText-2 PPL anomalies and established the clean evaluation protocol:
+
+1. **Base Model vs. Instruction-Tuned Alignment Tax (`7.8397` vs. `252.50`):**
+   * `google/gemma-4-E2B-it` (instruction-tuned) exhibits severe **Alignment Tax** on unformatted WikiText-2 text (`max_length=1024, stride=512, max_steps=5`: **`252.50`** PPL; wrapping a single sentence in its Chat Template drops PPL to `54.36`), even while achieving `76.50%` on GSM8K and `71.95%` on HumanEval.
+   * Switching PPL evaluation to the standard pretrained Base checkpoint **`google/gemma-4-E2B`** (matching GPTQ / AWQ / SmoothQuant conventions) immediately restores a textbook baseline of **`7.8397`** (`258.98 tokens/s`, `max_length=1024, stride=512, max_steps=5`).
+2. **Position-0 `<bos>` Anchor Sensitivity in Gemma 4 PLE (`251.77` vs. `13,967.86`):**
+   * Gemma 4's Per-Layer Input Embeddings (PLE) strictly require `<bos>` at position 0. Removing `<bos>` on subsequent sliding windows spikes PPL from `251.77` to **`13,967.86`** (and **`114,786`** on a single sentence without `<bos>`). `src/eval/ppl.py` therefore preserves `<bos>` (masked with `-100`) at the start of every sliding window.
+3. **FP16 Overflow Auto-Upgrade to BF16 (`252.50` vs. `251.77`):**
+   * Gemma 4's `final_logit_softcapping` and `per_layer_inputs` overflow in `float16` (`65,504` ceiling). `src/models/loader.py` automatically upgrades `float16` requests to `bfloat16` for Gemma 4 checkpoints, matching `float32` accuracy (`252.50` in `bfloat16` vs. `251.77` in `float32`) without precision loss, while chunked cross-entropy (`_compute_chunked_nll`) + `--no_weight_cache` keeps peak VRAM within 16 GB GPUs.
+
+---
+
 ## 🔍 Activation Outlier Profiling
 
 Through forward-hook activation profiling, we mapped internal activation spikes and peak-to-average ratios (PAR):
@@ -174,8 +188,12 @@ python scripts/run_pipeline.py --full --node Node_A --datasets wikitext2 c4
 python scripts/run_pipeline.py --full --node Node_B --datasets gsm8k humaneval
 ```
 
-### 4. Run Offline Activation Calibration
+### 4. Run WikiText-2 PPL & Offline Activation Calibration
 ```bash
+# Standard Base-model WikiText-2 PPL (default: google/gemma-4-E2B, max_length=1024, stride=512)
+python -m src.eval.ppl --model_id google/gemma-4-E2B --max_length 1024 --stride 512 --dtype bfloat16
+
+# Offline activation calibration
 python scripts/run_calibration.py --model_id Qwen/Qwen3.5-2B --dataset wikitext2 --n_samples 128 --seq_len 2048
 ```
 

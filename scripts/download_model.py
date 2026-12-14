@@ -27,7 +27,7 @@ TARGET_MODELS = [
     "Qwen/Qwen3.5-4B",
     # 3. Gemma Series
     "google/gemma-2-2b-it",
-    "google/gemma-4-E2B-it",
+    "google/gemma-4-E2B",
 ]
 
 

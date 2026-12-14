@@ -68,7 +68,7 @@ def evaluate_ppl(
     model,
     tokenizer,
     device: str = "mps",
-    max_length: int = 2048,
+    max_length: int = 1024,
     stride: int = 512,
     max_steps: int | None = None,
     dataset_name: str = "Salesforce/wikitext",
@@ -160,7 +160,10 @@ def evaluate_ppl(
         # Context label masking: history tokens masked to -100
         target_ids[:, :-trg_len] = -100
 
-        # Ensure sliding windows retain BOS at position 0 (critical for Gemma models)
+        # DO NOT REMOVE: Gemma 4 Per-Layer Input Embeddings (PLE) strictly depend on a
+        # position-0 <bos> anchor token (attention sink / per-layer state initialization).
+        # Removing <bos> on subsequent sliding windows spikes PPL from 251.77 to 13,967.86
+        # (and up to 114,786 on single sentences without <bos>).
         if needs_bos and raw_window.shape[1] < max_length:
             bos_col = torch.full((1, 1), bos_id, dtype=raw_window.dtype, device=device)
             mask_col = torch.full((1, 1), -100, dtype=target_ids.dtype, device=device)
@@ -258,8 +261,8 @@ def parse_args():
     parser.add_argument(
         "--model_id",
         type=str,
-        default="Qwen/Qwen3.5-2B",
-        help="HuggingFace model ID or local directory path",
+        default="google/gemma-4-E2B",
+        help="HuggingFace model ID or local directory path (default: google/gemma-4-E2B Base)",
     )
     parser.add_argument(
         "--dataset",
@@ -271,8 +274,8 @@ def parse_args():
     parser.add_argument(
         "--max_length",
         type=int,
-        default=2048,
-        help="Context window length (default: 2048)",
+        default=1024,
+        help="Context window length (default: 1024)",
     )
     parser.add_argument(
         "--stride",

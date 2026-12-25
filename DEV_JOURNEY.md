@@ -1,6 +1,6 @@
 # 專案開發歷程回顧與工程問題排查白皮書 (Development Journey & Problem Solving)
 
-> **文件定位**：本文件記錄此端側大模型量化專案在開發歷程中遭遇的 **5 大核心工程挑戰、根本原因（Root Cause）、架構防禦策略** 以及對應之 **Git Commit 與原始碼位置**。專為接手維護、技術面試或技術匯報提供快速脈絡導讀。
+> **文件定位**：本文件記錄此端側大模型量化專案在開發歷程中遭遇的 **10 大核心 L3+ 工程挑戰、根本原因（Root Cause）、架構防禦策略** 以及對應之 **Git Commit 與原始碼位置**。專為接手維護、技術面試或技術匯報提供快速脈絡導讀。
 
 ---
 
@@ -18,7 +18,7 @@ flowchart LR
 
 ---
 
-## 🛠️ 五大核心工程問題與排查歷程
+## 🛠️ 十大核心工程問題與排查歷程（L3+ 面試實戰紀錄）
 
 ### 1. 記憶體爆炸（OOM）與長序列推論崩潰
 * **遭遇症狀**：
@@ -95,6 +95,128 @@ flowchart LR
 * **對應 Commit 與檔案**：
   - Commit: `06ed375`
   - 核心程式碼：[src/eval/profile_matrix.py](file:///Users/wanghuiyu/Desktop/model_quantization/src/eval/profile_matrix.py)
+
+---
+
+### 6. PyTorch `torch.quantile()` 超過 $2^{24}$ 元素上限崩潰（4B / Gemma 寬層地雷）
+* **L3 難度判定**：`框架底層限制 / 演算法權衡`
+* **遭遇症狀 (Situation / Task)**：
+  在 Kaggle 上替 `Qwen3.5-4B` 與 `Gemma-2-2B`（MLP `down_proj` 寬度達 `9216`）執行 `seq_len=2048` 校準時，張量元素總數達 $2048 \times 9216 = 18,874,368$，呼叫 `torch.quantile()` 直接噴出 `RuntimeError: quantile() input tensor is too large` 崩潰。
+* **根因分析 (Root Cause)**：
+  PyTorch 底層 `quantile()` 因 `float32` 索引精度僅 24 位元，寫死了元素總數不得超過 $2^{24}$（16,777,216）的硬性檢查；先前 Llama 1B/3B（`down_proj=8192`）剛好壓線等於 `16,777,216` 驚險過關，跨入 9216 寬層便立即踩雷。
+* **解法與工程取捨 (Action)**：
+  放棄會有近似誤差的抽樣法，改用 **100% 精準無失真** 的分流演算法：
+  - 元素數 $\le 16,000,000$：維持原本 `torch.quantile()`。
+  - 元素數 $> 16,000,000$ 且目標倒數第 $k$ 大符合 CUDA 快速核心門檻（$k \le 2048$，例如 4B 的 99.99% 對應 $k=1888$）：改用 **`torch.topk(flat, k, largest=True, sorted=True).values[-1]`**。
+  - 若 $k > 2048$（如 70B 超寬層）：自動退回 **`torch.kthvalue`**。
+  - 順手將 `feat.abs()` 快取為 `abs_feat` 避免單層重複算 3 次絕對值，並為 `utils.py` 補上 `.json` / `.pt` 雙格式載入支援。
+* **驗證結果 (Result)**：
+  4B 尺寸 `[1, 2048, 9216]` 零失真順利跑通，成功產出 128 層完整校準檔 `calib_Qwen_Qwen3.5-4B_wikitext2.pt`。
+* **對應 Commit 與檔案**：
+  - Commit: `b4449b9`
+  - 核心程式碼：[src/quantization/observer.py](file:///Users/wanghuiyu/Desktop/model_quantization/src/quantization/observer.py#L43-L56)、[src/quantization/utils.py](file:///Users/wanghuiyu/Desktop/model_quantization/src/quantization/utils.py#L44-L55)
+* **🎤 面試 30 秒口述重點**：
+  「替 4B 模型做 2048 長度校準時，MLP `down_proj` 達 1,887 萬元素，撞上 PyTorch `torch.quantile` 的 $2^{24}$ 硬性上限。為避免下採樣失真，我改用 $O(N)$ 的 `torch.topk`（鎖定 CUDA $k \le 2048$ 快速路徑）搭配 `torch.kthvalue` 備援，在零失真的前提下徹底解決大張量崩潰。」
+
+---
+
+### 7. W8A8 截斷消融反轉（Unclipped 勝過 Clipped）與貪婪生成死循環止損
+* **L3 難度判定**：`數值消融驗證 / 推論工程防禦`
+* **遭遇症狀 (Situation / Task)**：
+  1. 在進行 2×2 消融實驗（截斷 vs. 不截斷 × 對稱 vs. 非對稱）時，發現原本預想用來救精度的 99.99% Clipping 在 **實體 W8A8** 上反而比不截斷（Unclipped `abs_max`）掉更多分。
+  2. 低位元量化（W16A4 / W8A8）崩潰時，Greedy Decoding 會陷入無限鬼打牆跳針，硬生生把 `max_new_tokens=512` 跑滿，白白浪費數小時 GPU 算力。
+* **根因分析 (Root Cause)**：
+  - 在 8-bit（256 階）解析度下，強行把少數高幅值 Outlier 截平反而摧毀了關鍵語意訊號（而在 4-bit 才因階距不足導致坍塌）。
+  - `model.generate(do_sample=False)` 預設沒有週期性重複偵測機制，遇到退化迴圈只能等到 token 上限。
+* **解法與工程取捨 (Action)**：
+  - **切換 W8A8 預設策略為 Unclipped（`abs_max`）**，並為 W8A8 加入權重快取加速推論。
+  - 實作自訂 PyTorch **`ExactLoopStoppingCriteria(StoppingCriteria)`**：在每步生成時檢查尾巴 `cycle_len=16 × min_repeats=4`（64 tokens）是否呈現完全一致的重複循環，一旦偵測到立刻提早終止生成。
+* **驗證結果 (Result)**：
+  完成 15 組 W8A8 Unclipped 全矩陣推論（Gemma 2 2B HumanEval 0.0% syntax error、WikiText 98% coherent），同時大幅縮短崩潰組的無效推論時間。
+* **對應 Commit 與檔案**：
+  - Commit: `bc4c45d`, `b29d6de`
+  - 核心程式碼：[src/models/inference.py](file:///Users/wanghuiyu/Desktop/model_quantization/src/models/inference.py#L11-L36)、[src/quantization/w8a8.py](file:///Users/wanghuiyu/Desktop/model_quantization/src/quantization/w8a8.py)
+* **🎤 面試 30 秒口述重點**：
+  「透過 2×2 消融實驗，我們用數據推翻了『99.99% 截斷永遠比較好』的直覺——在 8-bit 下 Unclipped 反而比 Clipped 保留更多深層特徵，因此修正了 W8A8 預設策略；同時寫了 `ExactLoopStoppingCriteria` 偵測 16-token 連續 4 次鬼打牆循環，及時止損無效算力。」
+
+---
+
+### 8. Gemma 4 多模態外殼吃顯存與滑動視窗 `<bos>` 缺失導致 PPL 炸到 13,967
+* **L3 難度判定**：`模型架構底層病理 / 零複製顯存優化`
+* **遭遇症狀 (Situation / Task)**：
+  1. 載入 `Gemma 4 E2B` 時，預設載入的多模態外殼（`Gemma4ForConditionalGeneration`）夾帶 `vision_tower` 與 `audio_tower`，在 16GB T4 上白白吃掉大量顯存，且 `float16` 推論會數值溢位。
+  2. 跑滑動視窗 WikiText-2 PPL 時，第 2 窗之後的 PPL 突然從 ~251 核爆到 **13,967.86**（單句無 `<bos>` 甚至高達 **114,786**）。
+* **根因分析 (Root Cause)**：
+  Gemma 4 引入了 **Per-Layer Input Embeddings (PLE)** 架構，嚴格依賴位置 0 的 `<bos>` 作為 Attention Sink 與逐層狀態初始化錨點；標準滑動視窗在第 2 步以後切出來的子序列開頭沒有 `<bos>`，導致每層 PLE 狀態全線失真。
+* **解法與工程取捨 (Action)**：
+  - **零複製多模態拆殼（`_unwrap_gemma4_text_model`）**：使用 `with torch.device("meta"):` 建立 0-byte 的 `Gemma4ForCausalLM` 空殼，將原本的 `language_model` 與 `lm_head` 直接掛載過去，釋放視覺與音訊塔顯存；並自動將 Gemma 4 的 `float16` 升級為 `bfloat16`。
+  - **滑動視窗強制補 `<bos>`**：在每個滑動視窗最前端補上 `<bos>` token，並將該格 `target_ids` 設為 `-100` 避免計入 Loss。
+* **驗證結果 (Result)**：
+  Gemma 4 E2B 568 步全量 WikiText-2 PPL 從 **13,967** 成功收斂回正常基線 **164.07**（W8A16 僅 `+4.20%`）。
+* **對應 Commit 與檔案**：
+  - Commit: `b29d6de`
+  - 核心程式碼：[src/models/loader.py](file:///Users/wanghuiyu/Desktop/model_quantization/src/models/loader.py#L61-L95)、[src/eval/ppl.py](file:///Users/wanghuiyu/Desktop/model_quantization/src/eval/ppl.py#L163-L180)
+* **🎤 面試 30 秒口述重點**：
+  「整合 Gemma 4 時遇到 PPL 莫名飆破 13,967，追查後發現它的 Per-Layer Input Embeddings 強依賴位置 0 的 `<bos>` Attention Sink，我在每個滑動視窗前端補上 `<bos>` 並 mask label 才徹底解決；同時用 `torch.device('meta')` 零複製拆掉視覺/音訊塔，釋放寶貴的 T4 顯存。」
+
+---
+
+### 9. 262k 超大詞表引發 2.00 GiB Logits OOM（T4 16GB 顯存極限突圍）
+* **L3 難度判定**：`系統與 GPU 顯存瓶頸優化`
+* **遭遇症狀 (Situation / Task)**：
+  在 16GB T4 上跑 Gemma 4 W8A8 PPL 評估時，單步 Forward 後計算 Cross-Entropy 立刻觸發 CUDA OOM（單一 fp32 Logits 張量瞬間吃掉 **2.00 GiB**）。
+* **根因分析 (Root Cause)**：
+  Gemma 4 詞表高達 **262,144**（Llama 3 的 2 倍），若將完整 `2048 × 262,144` 的輸出全部轉成 `float32` 算 Cross-Entropy，單張張量就要 $2048 \times 262144 \times 4\text{ bytes} \approx 2.00\text{ GiB}$；疊加 W8A8 的權重快取後直接撐爆 16GB 顯卡。
+* **解法與工程取捨 (Action)**：
+  三管齊下消除顯存尖峰：
+  1. 新增 **`--no_weight_cache`** 參數，在緊繃顯存環境下以即時反量化換取數 GB 顯存餘裕。
+  2. 啟用 Hugging Face **`logits_to_keep`**，跳過前面被 mask 成 `-100` 的歷史 Context，只對真正要評分的 `trg_len` 區段投影 `lm_head` 詞表。
+  3. 實作 **`_compute_chunked_nll`** 分塊計算 Cross-Entropy，徹底消滅單次巨型 fp32 Logits 峰值。
+* **驗證結果 (Result)**：
+  成功在單張 16GB T4 上完整跑完 Gemma 4 E2B W8A8 全量 568 步 PPL（`266.87`，零 OOM）。
+* **對應 Commit 與檔案**：
+  - Commit: `cd411af`, `e037f86`
+  - 核心程式碼：[src/eval/ppl.py](file:///Users/wanghuiyu/Desktop/model_quantization/src/eval/ppl.py#L188-L201)
+* **🎤 面試 30 秒口述重點**：
+  「Gemma 4 的 262k 大詞表讓 `2048` 長度的 fp32 Logits 單張就吃掉 2 GiB，把 16GB T4 炸到 OOM。我透過 `logits_to_keep` 只算計分尾段、實作分塊 Cross-Entropy，再加上 `--no_weight_cache` 選項，成功把峰值顯存壓回安全線內跑完全程。」
+
+---
+
+### 10. Gemma 4 `-it`（Instruct）與 `Base` PPL 評測分流（區分後訓練效應與量化 Bug）
+* **L3 難度判定**：`ML 評估方法論嚴謹性`
+* **遭遇症狀 (Situation / Task)**：
+  即使修好了 `<bos>` 錨點，`gemma-4-E2B-it` 在 WikiText-2 的原版 PPL 仍高達 **164.07**（遠高於 Gemma 2 的 11.83），一度讓人懷疑模型載入或前處理仍有隱藏 Bug。
+* **根因分析 (Root Cause)**：
+  拿同一顆 `gemma-4-E2B-it` 去跑下游解題驗證，結果 **GSM8K 高達 76.5%、HumanEval 高達 71.95%**——證明模型本身完全健康！PPL 偏高純粹是 Gemma 4 `-it` 經過極強的後訓練 RL / 對話微調，導致其輸出機率分佈過度尖銳，不再符合維基百科純散文的接龍分佈。
+* **解法與工程取捨 (Action)**：
+  將評測架構明確分流：`ppl.py` 預設改以 **`google/gemma-4-E2B`（Base 版，1024/512）** 驗證純語言建模 PPL，而 `downstream.py` 統一使用 **`gemma-4-E2B-it`** 與其他模型的 Instruct 版公平對齊評測 GSM8K / HumanEval。
+* **驗證結果 (Result)**：
+  切換至 `google/gemma-4-E2B` Base 版後，WikiText-2（`max_length=1024, stride=512, max_steps=5`）PPL 立即收斂至標準的 **`7.8397`**（吞吐量 `258.98 tokens/s`，對比 `-it` 同設定 `252.50`），徹底釐清「後訓練分佈偏移」與「量化誤差」的邊界。
+* **對應 Commit 與檔案**：
+  - Commit: `3066432`
+  - 核心程式碼：[src/eval/ppl.py](file:///Users/wanghuiyu/Desktop/model_quantization/src/eval/ppl.py#L261-L276)、[results/summary_gemma4.csv](file:///Users/wanghuiyu/Desktop/model_quantization/results/summary_gemma4.csv)
+* **🎤 面試 30 秒口述重點**：
+  「修完 `<bos>` 後 `gemma-4-E2B-it` 的原版 PPL 還是高達 164（5 steps 252.5），我們沒有盲目認定是程式 Bug，而是用 GSM8K（76.5%）與 HumanEval（71.95%）交叉驗證模型健康度，進而定位這是指令微調造成的 Alignment Tax，切換至 Base 版後 PPL 立刻收斂到 7.84，成功把 PPL 基準分流至 Base、下游任務留在 IT 版。」
+
+---
+
+### 11. HumanEval 評測沙盒重構：`multiprocessing` 改為 AST 預檢＋`subprocess.run` 隔離
+* **L3 難度判定**：`系統併發安全性 / 評測管線效能優化`
+* **遭遇症狀 (Situation / Task)**：
+  在分析大量 HumanEval 生成結果（164 題 × 多模型與量化組合）時，使用 Python `multiprocessing.Process` 執行受測程式碼容易在 macOS / PyTorch 環境遭遇 `fork` 死鎖或高程序啟動開銷，且無法在執行前就快速攔截低位元量化產生的大量語法錯誤。
+* **根因分析 (Root Cause)**：
+  `multiprocessing.Process` 在非純淨主執行緒或已初始化 PyTorch/CUDA/MPS 的行程中進行 `fork` 存在執行緒安全風險；且低位元崩潰樣本（如 W16A4 高達 98%–100% `syntax_error`）若全數開子程序執行，會造成嚴重的系統資源浪費。
+* **解法與工程取捨 (Action)**：
+  在 `src/eval/tasks/humaneval.py` 導入兩段式防禦：
+  1. 先以 **`ast.parse(code)`** 在記憶體內零成本攔截語法錯誤，直接標記為 `syntax_error`。
+  2. 語法合法者才送入獨立、執行緒安全的 **`subprocess.run(..., timeout=5.0)`** 沙盒執行單元測試，徹底隔離 `fork` 狀態污染與無限迴圈風險。
+* **驗證結果 (Result)**：
+  全部 164 題 HumanEval 評測可安全併發執行且零死鎖（通過全套 `pytest` 驗證），低位元大量 `syntax_error` 樣本實現毫秒級快篩。
+* **對應 Commit 與檔案**：
+  - Commit: `bc4c45d`
+  - 核心程式碼：[src/eval/tasks/humaneval.py](file:///Users/wanghuiyu/Desktop/model_quantization/src/eval/tasks/humaneval.py#L81-L116)
+* **🎤 面試 30 秒口述重點**：
+  「在量化後的 HumanEval 沙盒評測中，低位元模型常吐出大量語法壞掉或死循環的程式碼，原本的 `multiprocessing` 在 macOS/PyTorch 下容易死鎖且啟動慢。我改成先用 `ast.parse` 零成本快篩掉語法錯誤，再由完全隔離的 `subprocess.run` 搭配 5 秒 timeout 跑單元測試，兼顧執行緒安全與數倍批改加速。」
 
 ---
 

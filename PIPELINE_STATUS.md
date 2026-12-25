@@ -1,6 +1,6 @@
 # Quantization & Evaluation Pipeline 進度總表
 
-> 更新時間：2026-12-10  
+> 更新時間：2026-12-25  
 > 圖例：**一般顏色** = 已完成；<span style="color:red">紅色字體</span> = 尚未完成 / 待補齊
 
 ---
@@ -10,13 +10,13 @@
 | Pipeline 階段 | 產出位置 | 目前進度 | 狀態 |
 | :--- | :--- | :---: | :--- |
 | **1. 校準檔（Calibration `.pt`）** | `calibration_results/*.pt` | 5 / 5 模型 *(Gemma 4 在 Kaggle)* | 已產出 `gemma-4-E2B-it`（205 層, 128×2048, `21:56`）；待隨下游結果一併傳回本地 |
-| **2. 跨領域校準矩陣（48 組 `.json`）** | `calibration_results/calibration_stats/` | 36 / 48 份 *(扣除 Gemma 2)* | <span style="color:red">原 Gemma 2 需全數替換為 `gemma-4-E2B-it` 重跑</span> |
-| **3. 下游推論生成（Raw `.jsonl`）** | `results/raw/*.jsonl` | 48 / 60 份 *(扣除 Gemma 2；磁碟實存 58 / 60 份)* | <span style="color:red">Qwen-4B 已補齊 12/12；缺 Gemma 4 (12 份全套重跑)</span> |
-| **4. CPU 統一重評分（`--score_only`）** | `results/summary_rescored.csv` | 16 / 60 筆 | <span style="color:red">尚未重跑（目前僅含 Llama 1B/3B 的 GSM8K/HumanEval）</span> |
-| **5. 失敗模式分析與圖表生成** | `results/downstream_analysis.csv` & `figures/` | 73 / 75 份（含全部 15 份 `w8a8`） | 已依目前 73 份重新產出（含 GSM8K / HumanEval / WikiText 3 張圖表） |
+| **2. 跨領域校準矩陣（48 組 `.json`）** | `calibration_results/calibration_stats/` | 36 / 48 份 *(扣除 Gemma 2)* | <span style="color:red">待於 Kaggle 跑 `google/gemma-4-E2B`（Base 版）補齊 12 組</span> |
+| **3. 下游推論生成（Raw `.jsonl`）** | `results/raw/*.jsonl` | 75 份實存 *(含 `w8a8` 15 份 + Gemma 4 `2/9`)* | <span style="color:red">前 5 模型 73 份完成；Gemma 4-it 缺 `none` WikiText、`w8a16`×3、`w8a8`×3（共 7 份）</span> |
+| **4. CPU 統一重評分（`--score_only`）** | `results/summary_rescored.csv` | 16 / 75 筆 | <span style="color:red">尚未重跑（目前僅含 Llama 1B/3B 的 GSM8K/HumanEval）</span> |
+| **5. 失敗模式分析與圖表生成** | `results/downstream_analysis.csv` & `figures/` | **75 份已更新** | 已依目前 75 份重新產出（含全部 15 份 `w8a8`＋Gemma 4 `none` GSM8K/HumanEval） |
 | **6. WikiText LLM-as-a-Judge 評分** | 手動觸發 `wikitext-llm-judge` | 0 / 20 份 | <span style="color:red">尚未執行（待 WikiText 20 份全收齊）</span> |
 | **7. 2×2 消融實驗（雙截斷 vs 無截斷 × 對稱 vs 非對稱）** | `results/ablation_results/raw/` | 5 / 8 份 GSM8K *(中斷於 `w16a8_sym_clipped` 後)* | <span style="color:red">已收齊 5 份（`unclipped` 在 A8 顯著回血至 30–37%）；缺 `w16a4_sym_clipped` 與 `asym_clipped` 組</span> |
-| **8. Gemma 4 Bug 修復與全量 PPL / 下游評測** | `src/models/loader.py` / `ppl.py` / `gemma-4-E2B-it` | PPL 3/3 完成；下游待跑 | **Bug 已修復（`b29d6de` + `cd411af`）**：全量 PPL `none` **`164.0714`**、`w8a16` **`170.9565`** (`+4.20%`)、`w8a8` **`266.8746`** (`+62.66%`)；<span style="color:red">待跑 `src.eval.downstream`</span> |
+| **8. Gemma 4 Bug 修復與 Base/IT 分流** | `src/models/loader.py` / `ppl.py` | Bug 已解；待補實驗 | **已定位修復（`3066432`）**：Base `google/gemma-4-E2B` 5 步 PPL **`7.8397`**；`-it` `none` GSM8K **`76.50%`** / HumanEval **`71.95%`**。<span style="color:red">待跑路線 A（Base 全套）與路線 B（`-it` 剩餘 7 份）</span> |
 | **9. 新主線：`W8A8 (Unclipped)` 實戰矩陣** | `results/raw/*__w8a8__*.jsonl` & `summary_w8a8.csv` | **15 / 15 全滿** | **已完成 5 款模型 × 3 任務實測**（`Llama 3B` GSM8K `26.0%` 救回、`Qwen 2B` `49.5%`、`Gemma 2B` `44.5%`；TPS 提升 1.8–3.0×） |
 | **10. 新增 2 個評測資料集** | `src/eval/tasks/`（例如 `IFEval` + `ECtHR`） | 0 / 2 個 | <span style="color:red">尚未實作與推論</span> |
 | **11. 技術報告同步更新** | `FINAL_REPORT.md` / `FINAL_REPORT_zh.md` | 已含 73 份＋5 消融 | <span style="color:red">待 Gemma 4 / LLM-as-a-Judge 完成後補齊最終版</span> |
@@ -69,15 +69,14 @@
 | **`fake_w16a8`** | 已完成 (200) | 已完成 (164) | 已完成 (100) |
 | **`fake_w16a4`** | 已完成 (200) | 已完成 (164) | 已完成 (100) |
 
-### 5. `google/gemma-4-E2B-it`（0 / 12，<span style="color:red">全面替換原 `gemma-2-2b-it` 並全數重跑</span>）
-> 原 `gemma-2-2b-it` 已跑完的 10 份（含新補的 `none` 與 `w8a16` WikiText）僅留作歷史對照；待解決 `Gemma 4` Bug（`12707.84` PPL 異常 / `float16` 溢位 / `<bos>` / 多模態 `language_model` / PLE）後，須重跑 PPL、12 組校準矩陣與以下 12 份下游推論：
+### 5. `google/gemma-4-E2B-it`（2 / 9，<span style="color:red">接續補齊剩餘 7 份，PPL 與校準矩陣改用 Base 版 `google/gemma-4-E2B`</span>）
+> 原 `gemma-2-2b-it` 已跑完的 10 份＋`w8a8` 3 份留作歷史對照；`Gemma 4` Bug（`float16` 溢位 / `<bos>` / 多模態拆殼 / 分段 CE / Base vs `-it` 分流）已全數修復：
 
 | 量化模式 | GSM8K（200 題） | HumanEval（164 題） | WikiText（100 題） |
 | :--- | :---: | :---: | :---: |
-| **`none`（原版）** | <span style="color:red">待重跑</span> | <span style="color:red">待重跑</span> | <span style="color:red">待重跑</span> |
-| **`w8a16`** | <span style="color:red">待重跑</span> | <span style="color:red">待重跑</span> | <span style="color:red">待重跑</span> |
-| **`fake_w16a8`** | <span style="color:red">待重跑</span> | <span style="color:red">待重跑</span> | <span style="color:red">待重跑</span> |
-| **`fake_w16a4`** | <span style="color:red">待重跑</span> | <span style="color:red">待重跑</span> | <span style="color:red">待重跑</span> |
+| **`none`（原版）** | **已完成 (`76.50%`)** | **已完成 (`71.95%`)** | <span style="color:red">待跑（路線 B）</span> |
+| **`w8a16`** | <span style="color:red">待跑（路線 B）</span> | <span style="color:red">待跑（路線 B）</span> | <span style="color:red">待跑（路線 B）</span> |
+| **`w8a8`（Unclipped 主線）** | <span style="color:red">待跑（路線 B, `--no_weight_cache`）</span> | <span style="color:red">待跑（路線 B, `--no_weight_cache`）</span> | <span style="color:red">待跑（路線 B, `--no_weight_cache`）</span> |
 
 ---
 
@@ -100,8 +99,8 @@
 | :---: | :--- | :--- | :--- |
 | **P0** | Push 最新修復至 GitHub | 推送 `observer.py`（`torch.topk`）、`utils.py`（`.json` 支援）、`test_calibration.py` 與 `results/raw/` 新檔 | 已完成 (`b4449b9`) |
 | **P1** | 補齊 `Qwen3.5-4B` 剩餘推論（Kaggle） | 已全數補齊 `Qwen3.5-4B` 12/12 份（連同 `gemma-2-2b-it` 的 `none`/`w8a16` WikiText 共解壓 9 份新檔） | 已完成 (12/12) |
-| **P2** | **修復 `Gemma 4 E2B` Bug 並全面替換 `Gemma 2`** | 排查 `12707.84` PPL 異常（`float16` 溢位 / `<bos>` / 多模態 `language_model` / PLE），修復後重跑 Gemma 4 的 PPL、離群值分析、校準矩陣與全部 12 份下游推論 | <span style="color:red">尚未執行</span> |
-| **P3** | 本地 CPU 重評分與重繪圖表 | 執行 `scripts/analyze_inference_data.py`（已依目前 58 份產出 `downstream_analysis.csv` 與 3 張圖表；待 Gemma 4 補齊後再更新） | 已階段性完成 (58/60) |
+| **P2** | **補齊 `Gemma 4` 路線 A＋路線 B（Kaggle）** | Bug 已解（`3066432`）；待跑路線 A（Base 版 `.pt`＋12 組 `.json`＋全量 PPL）與路線 B（`-it` 版剩餘 7 份下游） | <span style="color:red">Kaggle 進行中</span> |
+| **P3** | 本地 CPU 重評分與重繪圖表 | 已依目前 75 份產出 `downstream_analysis.csv` 與 3 張圖表；待 Gemma 4 路線 A/B 回傳後再更新 | 已階段性完成 (75 份) |
 | **P4** | WikiText 盲評打分 | 使用 `wikitext-llm-judge` 評分 20 份 WikiText 續寫結果 | <span style="color:red">尚未執行</span> |
 | **P5** | 擴充 2 個新評測任務（可選） | 新增無選項、純規則批改任務（如 `IFEval` 指令遵循 + `LexGLUE ECtHR` 法律觸法判定） | <span style="color:red">尚未實作</span> |
 | **P6** | 同步更新最終報告與文件 | 將完整 5 模型（含 Gemma 4 替換 Gemma 2）結果更新至 `README` 與 `FINAL_REPORT` | <span style="color:red">尚未更新</span> |
